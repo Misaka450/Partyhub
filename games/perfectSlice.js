@@ -785,6 +785,34 @@ function getPublicState(room) {
   };
 }
 
+function onPlayerRemoved(room, removedIndex, io, broadcastRoom) {
+  if (room.gameType !== 'perfect-slice') return;
+  const currentTokens = new Set(room.players.map(p => p.token));
+  if (room.playerSlices) {
+    for (const token of Object.keys(room.playerSlices)) {
+      if (!currentTokens.has(token)) {
+        delete room.playerSlices[token];
+      }
+    }
+  }
+
+  const activePlayers = room.players.filter(p => !p.offlineTimer);
+  if (activePlayers.length === 0) {
+    clearInterval(room.timer);
+    clearTimeout(room.roundTimeout);
+    initRoomState(room);
+    return;
+  }
+
+  if (room.status === 'SLICE_CUTTING') {
+    const allSubmitted = activePlayers.length > 0 && activePlayers.every(p => room.playerSlices[p.token] !== undefined);
+    if (allSubmitted) {
+      clearInterval(room.timer);
+      endRound(room, io, broadcastRoom);
+    }
+  }
+}
+
 module.exports = {
   initRoomState,
   getPublicState,
@@ -795,5 +823,6 @@ module.exports = {
   endGame,
   generateShape,
   slicePolygon,
-  polygonArea
+  polygonArea,
+  onPlayerRemoved
 };

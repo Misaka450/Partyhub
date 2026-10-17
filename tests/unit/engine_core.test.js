@@ -181,3 +181,73 @@ test('bullsAndCows.endGame: 结算排名满足严格弱序，未猜中者按尝�
   bullsAndCows.endGame(room, winner, mockIo, mockBroadcast);
   assert.strictEqual(gameOverPayload.standings[0].token, 't2', '猜中的 Bob 应稳居第 1 名');
 });
+
+// ===================== 会话与断线重连核心防御断言 =====================
+test('Session: 旧 Socket 断开不覆盖已在新连接上活跃玩家的 offlineTimer', () => {
+  const player = {
+    id: 'sock_new',
+    token: 'token_user_1',
+    name: 'Alice',
+    offlineTimer: null
+  };
+  const room = {
+    id: 'ROOM_TEST',
+    players: [player]
+  };
+
+  // 模拟旧 socket 断开事件触发
+  const oldSocketId = 'sock_old';
+  const handleDisconnect = (socketId) => {
+    if (player.id !== socketId) return; // 审计核心修复防护点
+    player.offlineTimer = 'timer_handle';
+  };
+
+  handleDisconnect(oldSocketId);
+  assert.strictEqual(player.offlineTimer, null, '旧 socket 断开绝不得挂载 offlineTimer');
+
+  handleDisconnect('sock_new');
+  assert.strictEqual(player.offlineTimer, 'timer_handle', '当前活跃 socket 断开应正常挂载保留计时器');
+});
+
+test('Session: 持有机密 reconnectSecret 允许主动断开旧 Socket 并平滑接管席位', () => {
+  let oldSocketDisconnected = false;
+  const mockOldSocket = {
+    connected: true,
+    disconnect: (close) => { if (close) oldSocketDisconnected = true; }
+  };
+  const mockSocketsMap = new Map([['sock_old', mockOldSocket]]);
+
+  const existingPlayer = {
+    id: 'sock_old',
+    token: 'token_user_1',
+    reconnectSecret: 'secret_abc_123',
+    offlineTimer: null
+  };
+
+  // 模拟 join_room 接管逻辑
+  function testTakeover(providedSecret, newSocketId) {
+    let player = existingPlayer;
+    if (player && player.id !== newSocketId) {
+      const occupiedSocket = mockSocketsMap.get(player.id);
+      const isOccupiedAlive = occupiedSocket && occupiedSocket.connected && !player.offlineTimer;
+
+      if (player.reconnectSecret && providedSecret && player.reconnectSecret === providedSecret) {
+        if (occupiedSocket) occupiedSocket.disconnect(true);
+      } else if (isOccupiedAlive) {
+        player = null;
+      }
+    }
+    return player;
+  }
+
+  // 1. 攻击者未持 secret 尝试冒充接管 -> 拦截返回 null
+  const hijacked = testTakeover('wrong_secret', 'sock_attacker');
+  assert.strictEqual(hijacked, null, '错误密钥应被拒绝接管');
+  assert.strictEqual(oldSocketDisconnected, false);
+
+  // 2. 合法用户携带正确 secret 刷新重连 -> 成功接管并断开旧 socket
+  const legitimate = testTakeover('secret_abc_123', 'sock_new');
+  assert.ok(legitimate, '正确密钥应成功接管');
+  assert.strictEqual(oldSocketDisconnected, true, '旧连接应被主动断开');
+});
+

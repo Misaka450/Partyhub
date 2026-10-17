@@ -191,6 +191,8 @@ function createPlayerView(fullState, playerToken) {
     if (view.status !== 'GAME_OVER') {
       delete view.undercoverWord;
       delete view.civilianWord;
+      delete view.civWord;
+      delete view.spyWord;
     }
   }
 

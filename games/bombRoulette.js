@@ -215,7 +215,18 @@ function getPublicState(room) {
 function onPlayerRemoved(room, removedIndex, io, broadcastRoom) {
   if (room.status !== 'BOMB_PLAYING') return;
   const count = room.players.length;
-  if (count === 0) return;
+  if (count === 0) {
+    clearInterval(room.timer);
+    room.timer = null;
+    return;
+  }
+
+  // 幸存者结算：若只剩 1 人，直接判定获胜，防止单人自残剪线死循环
+  if (count <= 1) {
+    clearInterval(room.timer);
+    endGame(room, io, broadcastRoom);
+    return;
+  }
 
   const old = room.currentTurnIndex;
   if (removedIndex === old) {

@@ -361,6 +361,16 @@ function getPublicState(room) {
   };
 }
 
+function onPlayerRemoved(room, removedIndex, io, broadcastRoom) {
+  if (room.gameType !== 'math-24') return;
+  const activePlayers = room.players.filter(p => !p.offlineTimer);
+  if (activePlayers.length === 0) {
+    clearInterval(room.timer);
+    clearTimeout(room.roundTimeout);
+    initRoomState(room);
+  }
+}
+
 module.exports = {
   initRoomState,
   getPublicState,
@@ -371,5 +381,6 @@ module.exports = {
   validateExpression,
   solve24,
   find24Solution,
-  getRandom24Puzzle
+  getRandom24Puzzle,
+  onPlayerRemoved
 };

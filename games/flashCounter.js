@@ -430,10 +430,39 @@ function getPublicState(room) {
   };
 }
 
+function onPlayerRemoved(room, removedIndex, io, broadcastRoom) {
+  if (room.gameType !== 'flash-counter') return;
+  const currentTokens = new Set(room.players.map(p => p.token));
+  if (room.playerAnswers) {
+    for (const token of Object.keys(room.playerAnswers)) {
+      if (!currentTokens.has(token)) {
+        delete room.playerAnswers[token];
+      }
+    }
+  }
+
+  const activePlayers = room.players.filter(p => !p.offlineTimer);
+  if (activePlayers.length === 0) {
+    clearInterval(room.timer);
+    clearTimeout(room.roundTimeout);
+    initRoomState(room);
+    return;
+  }
+
+  if (room.status === 'FLASH_GUESSING') {
+    const allAnswered = activePlayers.length > 0 && activePlayers.every(p => room.playerAnswers[p.token] !== undefined);
+    if (allAnswered) {
+      clearInterval(room.timer);
+      endRound(room, io, broadcastRoom);
+    }
+  }
+}
+
 module.exports = {
   initRoomState,
   getPublicState,
   startGame,
   submitAnswer,
-  generateRoundData
+  generateRoundData,
+  onPlayerRemoved
 };

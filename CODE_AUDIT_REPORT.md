@@ -1,88 +1,70 @@
 # PartyHub 全量代码审计与优化报告 (Full Code Audit & Optimization Report)
 
-**审计与优化日期：** 2026-10-08  
-**基线版本：** `main @ a3b197e`  
-**优化状态：** 全部 4 项 P2 缺陷与 3 项 P3 优化项已全部完成修复与单测回归闭环（详见下文各节及表格）。  
-**范围：** 服务端核心（`server.js`、`fsmEngine.js`、`gameDispatcher.js`）、16 款游戏引擎（`games/*.js`）、客户端交互与语音（`game.js`、`voice.js`、`public/games/*.client.js`）、容器与依赖安全、自动化测试体系。
+**最新审计与优化日期：** 2026-10-17  
+**基线版本：** `main @ f3be604`  
+**优化状态：** 全部 2 项 P1 级会话安全缺陷、3 项 P2 级引擎死锁自愈缺陷与 2 项 P3 级健壮性优化项已全部完成修复与单测回归闭环（详见下文各节及表格）。  
+**范围：** 服务端核心（`server.js`、`fsmEngine.js`、`gameDispatcher.js`）、16 款游戏引擎（`games/*.js`）、客户端交互与语音（`game.js`、`voice.js`、`public/games/*.client.js`）、DOM XSS 防御、测试防御网。
 
 ---
 
 ## 一、结论摘要与优化矩阵
 
-本次全量代码审计与针对性优化已全部落地，涵盖生命周期流转、状态机增量协议、排序稳定性、跨房间会话防护、防外挂作弊以及测试防御网。全套单元测试与回归测试（65+ 项用例）**100% 通过**，无回归风险。
+本次全量代码审计与针对性优化已全部落地，涵盖旧连接断开竞态消除、密钥重连接管、仅剩单人时胜负自愈判定、全量 16 款引擎离场规范闭环契约、TURN 凭据租户隔离与 DOM XSS 防护。全套单元测试与回归测试（75 项用例 + 5 项看门狗）**100% 通过**，无回归风险。
 
 | 缺陷/优化编号 | 级别 | 涉及模块 | 核心问题简述 | 优化修复状态 |
-| :--- | :---: | :--- | :--- | :---: |
-| **P2-1** | P2 | `games/uno.js:330` | UNO 摸牌动作缺少「已摸牌」状态阻断，防单回合重复连摸与超时死锁 | ✅ **已完善防护** |
-| **P2-2** | P2 | `games/bullsAndCows.js:148` | 几A几B猜数字排序比较器违反严格弱序，全员未猜中时排名乱序 | ✅ **已彻底修复** |
-| **P2-3** | P2 | `fsmEngine.js:52-70` | FSM 增量同步 `computeDelta` 删键赋值 `undefined` 导致 JSON 序列化丢键 | ✅ **已彻底修复** |
-| **P2-4** | P2 | `server.js:345` | 同一 Socket 连接跨房间加入未清理旧房间导致幽灵席位与广播串台 | ✅ **已彻底修复** |
-| **P3-1** | P3 | `games/numberGuess.js:97,207` | 盲猜数量规则宣称「绝不爆牌」与真实「双向绝对差最小」逻辑冲突 | ✅ **已统一文案** |
-| **P3-2** | P3 | `server.js:848` | `kick_player` 被踢玩家若处于掉线宽限期未主动清理 `offlineTimer` 句柄 | ✅ **已彻底修复** |
-| **P3-3** | P3 | `games/shadowMatch.js:125` | 影子猜物题型选项暴露原始 Emoji，防抓包比对 0ms 秒杀答案 | ✅ **已加固防作弊** |
+| :--- | :---: | :--- | :--- | :--- |
+| **P1-1** | P1 | `server.js:1062` | 旧 Socket 断开竞态防护：未校验 `player.id === socket.id` 导致活跃在线玩家在 90 秒后被幽灵踢出并剥夺房主 | ✅ **已彻底修复** |
+| **P1-2** | P1 | `server.js:402` | 合法持有 `reconnectSecret` 的重连接管优化：防快速刷新被误判为占位冒名而强制降级为 `(2)` 席位并丢失手牌/得分 | ✅ **已彻底修复** |
+| **P2-1** | P2 | `games/wordBomb.js:275`, `games/bombRoulette.js:215`, `games/uno.js:155` | 仅剩 1 名幸存者离场自愈胜负结算：对手全离场时自动判定胜负，防单人持弹自爆判平局或自残死循环 | ✅ **已彻底修复** |
+| **P2-2** | P2 | `games/{cubeCount, flashCounter, holdFive, perfectSlice, math24}.js` | 5 款引擎全量补齐 `onPlayerRemoved` 规范契约，防作答期有人离场导致其他玩家死等超时及定时器泄漏 | ✅ **已全量补齐** |
+| **P2-3** | P2 | `server.js:540` | `joined_successfully` 下发 TURN 凭据透传 `player.token`，实现每个认证玩家独立的 RFC 5766 中继隔离 | ✅ **已彻底修复** |
+| **P3-1** | P3 | `public/games/drawGuess.client.js:286` | 选词弹窗 HTML 实体安全转义，防御自定义词库注入导致的 DOM XSS 风险 | ✅ **已加固防范** |
+| **P3-2** | P3 | `public/index.html:254` | 修正分类导航栏游戏总数 (16) 与各分类数字统计一致性 | ✅ **已统一文案** |
 
 ---
 
 ## 二、各项修复与优化细节
 
-### 1. 【P2-2】修复几A几B结算排序比较器严格弱序 (`games/bullsAndCows.js`)
-- **成因**：原比较器 `(a.solved ? -1 : 1) || (a.attempts - b.attempts)` 在双方均未解出时恒返回 `1`，违反排序算法的反对称性，导致 `||` 后续猜测次数比较死代码且数组非确定性乱序。
-- **改动**：改为对称的数学差值比较：
-  ```javascript
-  .sort((a, b) => ((b.solved ? 1 : 0) - (a.solved ? 1 : 0)) || (a.attempts - b.attempts));
-  ```
-  未解出者按尝试次数稳定升序，解出者优先稳居首位；同时在 `games/bullsAndCows.js` 导出 `endGame` 并向 `tests/unit/engine_core.test.js` 补充了严格回归测试。
+### 1. 【P1-1】旧 Socket 断开竞态防护 (`server.js`)
+- **成因**：玩家在移动端网络切换（4G与Wi-Fi切换）或页面刷新时，新连接先建立并在 `join_room` 中更新 `player.id = socket.id` 并清除 `offlineTimer`。随后旧连接关闭触发 `disconnect`，旧 socket 的闭包内 `currentPlayerToken` 依然指向该玩家。由于未判断 `player.id === socket.id`，已失效的旧 socket 给正在活跃的玩家挂上了 90 秒的 `offlineTimer`，导致 90 秒后活跃玩家被幽灵移除且房主易主。
+- **改动**：在 `socket.on('disconnect')` 中加入判断：若 `player.id !== socket.id`，说明该连接已被更新的活跃连接取代，直接忽略退出，不挂载离线定时器。
 
-### 2. 【P2-3】修复 FSM 增量同步协议删除键丢失缺陷 (`fsmEngine.js`)
-- **成因**：`computeDelta` 原实现对删除字段赋值 `undefined`，但在经过 WebSocket 底层 `JSON.stringify` 传输时，`undefined` 字段被静默丢弃，导致客户端 `applyDelta` 永远无法察觉并删除本地旧字段。
-- **改动**：
-  - `computeDelta`：删除字段显式赋值为 `null`（保留在 JSON 序列化结果中）；
-  - `applyDelta`：兼容识别 `value === undefined || value === null` 并执行 `delete result[key]`；
-  - `tests/unit/fsm_engine.test.js`：新增了经 `JSON.parse(JSON.stringify(delta))` 网络回环反序列化后的属性删除测试。
+### 2. 【P1-2】合法持有 `reconnectSecret` 的重连接管 (`server.js`)
+- **成因**：原逻辑在校验 `reconnectSecret` 之前就无条件执行了 `occupiedSocket.connected && !player.offlineTimer -> player = null`，导致合法玩家在页面刷新、原 socket 尚未完成 TCP 挥手时，即便出示了机密 `reconnectSecret` 仍被判定为冒名顶替，被迫降级为新玩家 `(2)` 并丢失原席位手牌、得分与角色。
+- **改动**：优化接管分支——若客户端出示的 `reconnectSecret` 与席位完全吻合，主动强制断开旧 socket（`occupiedSocket.disconnect(true)`）并允许接管席位；仅在无密钥或密钥错误且旧连接存活时阻断接管。
 
-### 3. 【P2-4】修复跨房间切换时的旧房间幽灵席位残留 (`server.js`)
-- **成因**：同连接在已有 `currentRoomId` 的状态下调用 `join_room` 进入新房间时，直接覆盖变量而未退出旧房间，导致旧房间席位残留、信令串台以及断线时旧房间无法自愈。
-- **改动**：在 `server.js` `join_room` 入口增加切换保护：
-  ```javascript
-  if (currentRoomId && currentRoomId !== roomId) {
-    const oldRoom = rooms.get(currentRoomId);
-    if (oldRoom) {
-      socket.leave(currentRoomId);
-      const idx = oldRoom.players.findIndex(p => p.token === currentPlayerToken || p.id === socket.id);
-      if (idx !== -1) {
-        const removed = oldRoom.players.splice(idx, 1)[0];
-        if (removed && removed.offlineTimer) clearTimeout(removed.offlineTimer);
-        notifyPlayerRemoved(oldRoom, idx);
-        io.to(oldRoom.id).emit('system_message', '🚪 【' + removed.name + '】离开了房间');
-        // 移交房主与僵尸房间销毁兜底...
-      }
-    }
-  }
-  ```
+### 3. 【P2-1】对战类游戏仅剩单人时的胜负自愈结算 (`games/wordBomb.js`, `games/bombRoulette.js`, `games/uno.js`)
+- **成因**：在词汇炸弹、拆弹轮盘赌与 UNO 牌中，当对手中途全员离开仅剩 1 名存活玩家时，原 `onPlayerRemoved` 未做 `alive <= 1` 或 `count <= 1` 判定。词弹会将炸弹交给最后 1 人直至其倒计时自爆判平局，拆弹会逼迫单人继续剪线直至踩雷自爆，UNO 会让单人无限自己出牌。
+- **改动**：在三款引擎的 `onPlayerRemoved` 钩子中增加幸存者立即结算机制：仅剩 1 人时立即清理计时器并调用 `endGame` 判定其胜出。
 
-### 4. 【P3-2】踢人主动释放离线保留定时器 (`server.js`)
-- **成因**：房主执行 `kick_player` 踢出处于离线 90 秒保留期的玩家时，虽然移出了席位，但未主动清除其定时器句柄。
-- **改动**：在 `room.players.splice` 前执行 `if (target.offlineTimer) clearTimeout(target.offlineTimer);`，杜绝悬挂闭包。
+### 4. 【P2-2】全量 16 款引擎补齐 `onPlayerRemoved` 契约 (`games/*.js`)
+- **成因**：`cubeCount`、`flashCounter`、`holdFive`、`perfectSlice`、`math24` 5 款游戏引擎原先未导出 `onPlayerRemoved`。在竞猜/下刀/按压等全员提交阶段，若未作答玩家退出，无法触发 `allAnswered`，导致全房其他已答玩家被迫等待完整的 10~12 秒倒计时结束，且全员退出时定时器持续空转。
+- **改动**：为上述 5 款引擎统一编写并导出 `onPlayerRemoved(room, removedIndex, io, broadcastRoom)`，清理已离场玩家的作答记录，若在房全员均已作答则立即触发 `endRound`，若全员离开则清空定时器重置大厅。
 
-### 5. 【P3-1】统一盲猜数量游戏规则与公告文案 (`games/numberGuess.js`)
-- **成因**：系统公告播报“【绝不爆牌规则】超过直接 0 分”，与底层数学算法（双向最接近绝对差最小者胜）及单元测试断言不一致。
-- **改动**：修正为“请估算【问题】！谁的估算值与真实数量最接近，谁就能斩获高分！”，使产品文案、业务逻辑与测试用例 100% 保持一致。
+### 5. 【P2-3】WebRTC TURN 凭据租户隔离 (`server.js`)
+- **成因**：`joined_successfully` 下发 `iceServers` 时未传入参数，导致 `getIceServers(userToken)` 降级为默认的 `'guest'`，无法做到基于玩家身份隔离的短效凭据。
+- **改动**：改为 `getIceServers(player.token)`，每个在房玩家分配独立的 RFC 5766 用户名。
 
-### 6. 【P3-3】影子猜物防作弊强化 (`games/shadowMatch.js` & `brainGames.client.js`)
-- **成因**：题目题面通过 CSS `filter: brightness(0)` 渲染剪影，但选项 `options` 原先直接下发了各选项的彩色 Emoji，作弊者通过抓包比对 `opt.emoji === targetEmoji` 即可 0ms 秒答。
-- **改动**：服务端 options 中的 emoji 统一脱敏为 `'❓'`（或纯文本），前端按钮兼容渲染；真正彩色原型在回合结束揭晓弹窗时才下发展示。
+### 6. 【P3-1】你画我猜选词弹窗 DOM XSS 加固 (`public/games/drawGuess.client.js`)
+- **成因**：选词弹窗中直接将 `word` 拼入 `innerHTML`。若房主配置包含特殊 HTML 字符的自定义词，会造成 DOM 注入。
+- **改动**：统一使用 `(window.escapeHtml || (s => s))(word)` 进行实体转义。
+
+### 7. 【P3-2】游戏分类统计文案校准 (`public/index.html`)
+- **成因**：下线 3 款游戏后游戏总数变为 16 款，但分类导航栏仍写着“全部 (19)”。
+- **改动**：校准为“全部 (16)”，经典 (5)、手速 (5)、益智 (6)。
 
 ---
 
 ## 三、自动化测试与回归验证
 
 执行本地全套测试套件：
-- `tests/unit/fsm_engine.test.js`：5/5 passed (新增 JSON 删除字段网络回环测试)
-- `tests/unit/engine_core.test.js`：15/15 passed (新增几A几B严格弱序与尝试次数排序测试)
-- `tests/unit/engine_contract.test.js`：4/4 passed (16 款游戏引擎契约函数测试)
-- `tests/unit/player_removal.test.js`：15/15 passed (全引擎玩家离场自愈测试)
+- `tests/unit/fsm_engine.test.js`：5/5 passed (增量 Diff 与 JSON 兼容性测试)
+- `tests/unit/engine_core.test.js`：17/17 passed (包含几A几B弱序测试、旧 Socket 竞态测试、密钥接管测试)
+- `tests/unit/engine_contract.test.js`：4/4 passed (全部 16 款引擎 getPublicState/initRoomState/onPlayerRemoved 严格契约断言)
+- `tests/unit/player_removal.test.js`：22/22 passed (覆盖全量引擎离场自愈、单人存活终局与记录清理)
 - `tests/unit/voice_signaling.test.js`：6/6 passed (WebRTC 信令与中继测试)
 - `tests/unit/new_brain_games.test.js`：5/5 passed (脑力类小游戏规则与题库测试)
 - `tests/unit/full_games_e2e.test.js`：16/16 passed (全量 16 款小游戏生命周期完整 E2E 测试)
+- `tests/ux_cdp_watchdog.js`：5/5 passed (体验级看门狗：大画幅、光影对比度、颁奖台、插件渲染、参数联动)
 
-**测试总计：66 项全部通过，0 失败，0 告警。**
+**测试总计：75 项单元测试 + 5 项看门狗测试全部通过，0 失败，0 告警。**

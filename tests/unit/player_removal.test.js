@@ -14,6 +14,9 @@ const perfectSlice = require('../../games/perfectSlice');
 const holdFive = require('../../games/holdFive');
 const undercover = require('../../games/undercover');
 const bullsAndCows = require('../../games/bullsAndCows');
+const cubeCount = require('../../games/cubeCount');
+const flashCounter = require('../../games/flashCounter');
+const bombRoulette = require('../../games/bombRoulette');
 
 // 测试用假 io：吞掉全部 emit，只验证引擎状态机
 const fakeIo = { to: () => ({ emit: () => {} }) };
@@ -328,5 +331,127 @@ test('bullsAndCows.onPlayerRemoved: 离场玩家的猜测记录被清理', () =>
 
   assert.strictEqual(room.playerGuesses['token_A'], undefined, '已离场玩家的历史记录应被移除');
   assert.ok(room.playerGuesses['token_B'], '在场玩家的历史记录应保留');
+  cleanupRoom(room);
+});
+
+// ===================== 幸存者结算与死锁防御 (词弹/拆弹/UNO) =====================
+test('wordBomb.onPlayerRemoved: 唯一幸存者因对手全部离场立即判定获胜 (防自爆平局)', () => {
+  const room = mkRoom([mkPlayer('A', 0), mkPlayer('B', 1)], 'word-bomb');
+  wordBomb.initRoomState(room);
+  room.status = 'BOMB_TICKING';
+  room.playerLives = { 'token_A': 2, 'token_B': 2 };
+  room.currentTurnToken = 'token_A';
+
+  // B 离场，只剩 A 一人
+  room.players.splice(1, 1);
+  wordBomb.onPlayerRemoved(room, 1, fakeIo, fakeBroadcast);
+
+  assert.strictEqual(room.status, 'GAME_OVER', '只剩 1 名存活玩家应直接终局');
+  cleanupRoom(room);
+});
+
+test('bombRoulette.onPlayerRemoved: 唯一幸存者因对手离场立即判定获胜 (防单人自残剪线)', () => {
+  const room = mkRoom([mkPlayer('A', 0), mkPlayer('B', 1)], 'bomb-roulette');
+  bombRoulette.initRoomState(room);
+  room.status = 'BOMB_PLAYING';
+  room.wires = [{ id: 'w1', name: '红线', isCut: false, isTrap: true }];
+  room.currentTurnIndex = 0;
+
+  // B 离场
+  room.players.splice(1, 1);
+  bombRoulette.onPlayerRemoved(room, 1, fakeIo, fakeBroadcast);
+
+  assert.strictEqual(room.status, 'GAME_OVER', '跌至 1 人应直接获胜终局');
+  cleanupRoom(room);
+});
+
+test('uno.onPlayerRemoved: 唯一存活玩家因对手离场立即判定获胜', () => {
+  const room = mkRoom([mkPlayer('A', 0), mkPlayer('B', 1)], 'uno');
+  uno.initRoomState(room);
+  room.status = 'UNO_PLAYING';
+  room.currentTurnIndex = 0;
+  room.players.forEach(p => { p.hand = [{ id: 'c1', color: 'red', value: '1', score: 1 }]; });
+
+  // B 离场
+  room.players.splice(1, 1);
+  uno.onPlayerRemoved(room, 1, fakeIo, fakeBroadcast);
+
+  assert.strictEqual(room.status, 'GAME_OVER', 'UNO 跌至 1 人应判定剩余玩家获胜');
+  cleanupRoom(room);
+});
+
+// ===================== 全员竞答类引擎离场自愈 (cubeCount / flashCounter / holdFive / perfectSlice) =====================
+test('cubeCount.onPlayerRemoved: 离场玩家答案清理且剩余全员已答触发提前结算', () => {
+  const room = mkRoom([mkPlayer('A', 0), mkPlayer('B', 1)], 'cube-count');
+  cubeCount.initRoomState(room);
+  room.status = 'CUBE_GUESSING';
+  room.totalCubes = 10;
+  room.playerAnswers = {
+    'token_A': { option: 10, timeTaken: 1000, isCorrect: true },
+    'token_B': { option: 8, timeTaken: 2000, isCorrect: false }
+  };
+
+  // B 离场
+  room.players.splice(1, 1);
+  cubeCount.onPlayerRemoved(room, 1, fakeIo, fakeBroadcast);
+
+  assert.strictEqual(room.playerAnswers['token_B'], undefined, 'B 的答案应被清理');
+  assert.strictEqual(room.status, 'CUBE_ROUND_RESULT', '剩余在房全员(A)均已答题，应立即触发结算');
+  cleanupRoom(room);
+});
+
+test('flashCounter.onPlayerRemoved: 离场玩家答案清理且剩余全员已答触发提前结算', () => {
+  const room = mkRoom([mkPlayer('A', 0), mkPlayer('B', 1)], 'flash-counter');
+  flashCounter.initRoomState(room);
+  room.status = 'FLASH_GUESSING';
+  room.correctOption = 5;
+  room.playerAnswers = {
+    'token_A': { option: 5, timeTaken: 1200, isCorrect: true },
+    'token_B': { option: 3, timeTaken: 2500, isCorrect: false }
+  };
+
+  room.players.splice(1, 1);
+  flashCounter.onPlayerRemoved(room, 1, fakeIo, fakeBroadcast);
+
+  assert.strictEqual(room.playerAnswers['token_B'], undefined, 'B 的答案应被清理');
+  assert.strictEqual(room.status, 'FLASH_ROUND_RESULT', '剩余在房全员(A)均已答题，应立即触发结算');
+  cleanupRoom(room);
+});
+
+test('holdFive.onPlayerRemoved: 离场玩家记录清理且剩余全员已按触发提前结算', () => {
+  const room = mkRoom([mkPlayer('A', 0), mkPlayer('B', 1)], 'hold-five');
+  holdFive.initRoomState(room);
+  room.status = 'HOLD_PRESSING';
+  room.targetSeconds = 5;
+  room.playerHolds = {
+    'token_A': { seconds: 5.01, diff: 0.01, baseScore: 99, isWager: false },
+    'token_B': { seconds: 4.80, diff: 0.20, baseScore: 80, isWager: false }
+  };
+  room.holdPressList = { 'token_B': Date.now() };
+
+  room.players.splice(1, 1);
+  holdFive.onPlayerRemoved(room, 1, fakeIo, fakeBroadcast);
+
+  assert.strictEqual(room.playerHolds['token_B'], undefined, 'B 的按压记录应被清理');
+  assert.strictEqual(room.holdPressList['token_B'], undefined, 'B 的按压状态应被清理');
+  assert.strictEqual(room.status, 'HOLD_ROUND_RESULT', '剩余在房全员(A)均已提交，应立即触发结算');
+  cleanupRoom(room);
+});
+
+test('perfectSlice.onPlayerRemoved: 离场玩家记录清理且剩余全员已切触发提前结算', () => {
+  const room = mkRoom([mkPlayer('A', 0), mkPlayer('B', 1)], 'perfect-slice');
+  perfectSlice.initRoomState(room);
+  room.status = 'SLICE_CUTTING';
+  room.currentShape = { name: '测试披萨', points: [{ x: 0.2, y: 0.2 }, { x: 0.8, y: 0.2 }, { x: 0.5, y: 0.8 }] };
+  room.playerSlices = {
+    'token_A': { diff: 0.5, timeTaken: 1000, baseScore: 90 },
+    'token_B': { diff: 1.2, timeTaken: 1500, baseScore: 80 }
+  };
+
+  room.players.splice(1, 1);
+  perfectSlice.onPlayerRemoved(room, 1, fakeIo, fakeBroadcast);
+
+  assert.strictEqual(room.playerSlices['token_B'], undefined, 'B 的切片记录应被清理');
+  assert.strictEqual(room.status, 'SLICE_ROUND_RESULT', '剩余在房全员(A)均已下刀，应立即触发结算');
   cleanupRoom(room);
 });

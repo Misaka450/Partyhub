@@ -396,12 +396,20 @@ io.on('connection', (socket) => {
     // 智能玩家席位认领与去重机制 (Smart Reconnect & Deduplication)
     // 1. 优先按客户端持久化 Token 匹配（用于断线重连认领自己的席位）
     let player = room.players.find(p => p.token === currentPlayerToken);
-    // 安全防护：若该 token 对应的席位仍被一个在线活跃的 socket 占用（例如玩家开了
-    // 多标签页，或有人盗用了 token 想顶替他人），禁止接管，改为按新玩家处理，
-    // 防止会话劫持 / 身份冒充。
+    // 安全与会话接管防护（审计 P1-1 增强）：
+    // 若该 token 对应的席位目前由另一个 socket 连接记录：
+    // - 若席位持有 reconnectSecret 且客户端提供了完全一致的密钥，说明是合法用户快速刷新/重连，
+    //   允许平滑接管席位，并主动断开旧连接防止幽灵干扰；
+    // - 若未提供密钥或密钥不匹配，且旧 socket 依然在线活跃，阻断接管，防止会话劫持。
     if (player && player.id !== socket.id) {
       const occupiedSocket = io.sockets.sockets.get(player.id);
-      if (occupiedSocket && occupiedSocket.connected && !player.offlineTimer) {
+      const isOccupiedAlive = occupiedSocket && occupiedSocket.connected && !player.offlineTimer;
+
+      if (player.reconnectSecret && reconnectSecret && player.reconnectSecret === reconnectSecret) {
+        if (occupiedSocket) {
+          try { occupiedSocket.disconnect(true); } catch (e) {}
+        }
+      } else if (isOccupiedAlive) {
         player = null;
       }
     }
@@ -537,7 +545,7 @@ io.on('connection', (socket) => {
       playerToken: player.token,
       reconnectSecret: player.reconnectSecret,
       isHost: player.isHost,
-      iceServers: getIceServers()
+      iceServers: getIceServers(player.token)
     });
 
     if (room.gameType === 'draw-guess' && room.drawHistory && room.drawHistory.length > 0) {
@@ -1061,6 +1069,13 @@ io.on('connection', (socket) => {
 
     const player = room.players.find(p => p.token === currentPlayerToken);
     if (player) {
+      // 关键竞态防护：若玩家已在新 socket 上建立连接并更新了 player.id，
+      // 说明此 disconnect 是被替换的旧 socket 触发的，绝不能挂载 offlineTimer，
+      // 否则会在 90 秒后将活跃在线玩家幽灵移除并剥夺房主！
+      if (player.id !== socket.id) {
+        return;
+      }
+
       player.offlineTimer = setTimeout(() => {
         const idx = room.players.findIndex(p => p.token === player.token);
         if (idx !== -1) {

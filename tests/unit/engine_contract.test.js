@@ -68,14 +68,14 @@ function cleanupRoom(room) {
   if (room.roundTimeout) clearTimeout(room.roundTimeout);
 }
 
-test('引擎规范契约 1: 全部 19 款小游戏均导出标准的 initRoomState、getPublicState 契约函数', () => {
+test('引擎规范契约 1: 全部 16 款小游戏均导出标准的 initRoomState、getPublicState 契约函数', () => {
   for (const [name, engine] of Object.entries(ALL_ENGINES)) {
     assert.strictEqual(typeof engine.initRoomState, 'function', `【${name}】必须导出 initRoomState 函数`);
     assert.strictEqual(typeof engine.getPublicState, 'function', `【${name}】必须导出 getPublicState 函数`);
   }
 });
 
-test('引擎规范契约 2: 全部 19 款小游戏在 initRoomState 后 getPublicState 均返回合法非空对象', () => {
+test('引擎规范契约 2: 全部 16 款小游戏在 initRoomState 后 getPublicState 均返回合法非空对象', () => {
   for (const [name, engine] of Object.entries(ALL_ENGINES)) {
     const room = makeMockRoom(name);
     engine.initRoomState(room);
@@ -89,9 +89,9 @@ test('引擎规范契约 2: 全部 19 款小游戏在 initRoomState 后 getPubli
   }
 });
 
-test('引擎规范契约 3: onPlayerRemoved 统一传 (room, removedIndex) 签名且不发生抛错崩溃', () => {
+test('引擎规范契约 3: 全部 16 款小游戏均导出 onPlayerRemoved 并统一传 (room, removedIndex) 签名且不发生抛错崩溃', () => {
   for (const [name, engine] of Object.entries(ALL_ENGINES)) {
-    if (typeof engine.onPlayerRemoved !== 'function') continue;
+    assert.strictEqual(typeof engine.onPlayerRemoved, 'function', `【${name}】必须导出 onPlayerRemoved 函数`);
 
     const room = makeMockRoom(name);
     engine.initRoomState(room);
@@ -109,7 +109,7 @@ test('引擎规范契约 3: onPlayerRemoved 统一传 (room, removedIndex) 签�
     }, `【${name}】调用 onPlayerRemoved 不得抛出任何异常`);
 
     // 针对作答类引擎断言：已移除的 P1 答案记录必须已被清理（审计 M4 防回归）
-    if (['shadow-match'].includes(name)) {
+    if (['shadow-match', 'cube-count', 'flash-counter'].includes(name)) {
       assert.strictEqual(room.playerAnswers['token_P1'], undefined, `【${name}】离场玩家 token_P1 的答案记录必须被清理`);
     }
 

@@ -280,12 +280,13 @@
       ensureDom();
       if (!wordOptionsContainer || !wordModal) return;
       wordOptionsContainer.innerHTML = '';
+      const esc = window.escapeHtml || (s => s);
       data.options.forEach(word => {
         const card = document.createElement('div');
         card.className = 'word-option-card';
         card.innerHTML = `
-          <span>${word}</span>
-          <span class="word-len">${word.length}个字</span>
+          <span>${esc(word)}</span>
+          <span class="word-len">${esc(word.length)}个字</span>
         `;
         card.onclick = () => {
           socket.emit('select_word', { word });

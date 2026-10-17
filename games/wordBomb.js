@@ -279,6 +279,15 @@ function onPlayerRemoved(room, removedIndex, io, broadcastRoom) {
   const count = room.players.length;
   if (count === 0) return;
 
+  // 幸存者实时结算：若只剩 1 名或更少存活玩家，直接判定胜负，防止最后幸存者被迫独自持弹自爆判平局
+  const alivePlayers = room.players.filter(p => (room.playerLives[p.token] || 0) > 0);
+  if (alivePlayers.length <= 1) {
+    clearInterval(room.timer);
+    clearTimeout(room.roundTimeout);
+    endGame(room, alivePlayers[0] || null, io, broadcastRoom);
+    return;
+  }
+
   // 被移除的正是持弹人：炸弹顺延给下一个活着的玩家
   const current = findCurrentPlayer(room);
   if (!current) {

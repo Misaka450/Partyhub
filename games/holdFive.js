@@ -250,11 +250,47 @@ function getPublicState(room) {
   };
 }
 
+function onPlayerRemoved(room, removedIndex, io, broadcastRoom) {
+  if (room.gameType !== 'hold-five') return;
+  const currentTokens = new Set(room.players.map(p => p.token));
+  if (room.playerHolds) {
+    for (const token of Object.keys(room.playerHolds)) {
+      if (!currentTokens.has(token)) {
+        delete room.playerHolds[token];
+      }
+    }
+  }
+  if (room.holdPressList) {
+    for (const token of Object.keys(room.holdPressList)) {
+      if (!currentTokens.has(token)) {
+        delete room.holdPressList[token];
+      }
+    }
+  }
+
+  const activePlayers = room.players.filter(p => !p.offlineTimer);
+  if (activePlayers.length === 0) {
+    clearInterval(room.timer);
+    clearTimeout(room.roundTimeout);
+    initRoomState(room);
+    return;
+  }
+
+  if (room.status === 'HOLD_PRESSING') {
+    const allSubmitted = activePlayers.length > 0 && activePlayers.every(p => room.playerHolds[p.token] !== undefined);
+    if (allSubmitted) {
+      clearInterval(room.timer);
+      endRound(room, io, broadcastRoom);
+    }
+  }
+}
+
 module.exports = {
   initRoomState,
   getPublicState,
   startGame,
   holdStart,
   holdEnd,
-  submitHoldTime
+  submitHoldTime,
+  onPlayerRemoved
 };
