@@ -19,7 +19,18 @@ socket.on('uno_hand', (data) => {
   myUnoHand = data.hand || [];
   renderUnoHand();
   btnUnoCall.classList.toggle('hidden', !data.canCallUno);
+  if (data.hasCalledUno) btnUnoCall.classList.add('hidden');
   playSound('card');
+});
+
+socket.on('uno_called', (data) => {
+  if (data && data.playerName) showToast(`🔥 【${data.playerName}】喊了 UNO！`, '🔥');
+});
+
+socket.on('action_accepted', (data) => {
+  if (data && data.action === 'uno_catch_uno' && data.targetName) {
+    showToast(`🚨 抓 UNO 成功！【${data.targetName}】被罚摸 2 张`, '🚨');
+  }
 });
 
 function renderUnoHand() {
@@ -27,7 +38,9 @@ function renderUnoHand() {
   const topCard = currentRoomState ? currentRoomState.topCard : null;
   const currentColor = currentRoomState ? currentRoomState.currentColor : null;
   const pendingDraw = currentRoomState ? currentRoomState.pendingDraw : 0;
-  const isMyTurn = currentRoomState && currentRoomState.currentTurnToken === myPlayerToken;
+  const isMyTurn = currentRoomState
+    && currentRoomState.status !== 'GAME_OVER'
+    && currentRoomState.currentTurnToken === myPlayerToken;
 
   myUnoHand.forEach(card => {
     const cardEl = document.createElement('div');
@@ -97,11 +110,19 @@ btnUnoCall.addEventListener('click', () => {
 
 function renderUnoState(state) {
   displayRoundTag.classList.add('hidden');
-  const isMyTurn = (state.currentTurnToken === myPlayerToken);
+  const isGameOver = state.status === 'GAME_OVER';
+  const isMyTurn = !isGameOver && (state.currentTurnToken === myPlayerToken);
 
-  unoTurnLabel.textContent = isMyTurn ? '🔥 轮到你出牌！' : `⏳ 等待【${state.currentTurnName}】出牌...`;
-  unoTurnLabel.style.color = isMyTurn ? '#34D399' : '#60A5FA';
-  btnUnoPass.classList.toggle('hidden', !isMyTurn || !state.hasDrawnThisTurn);
+  if (isGameOver) {
+    unoTurnLabel.textContent = '🏁 本局已结束，等待房主开启下一局';
+    unoTurnLabel.style.color = '#9CA3AF';
+  } else {
+    unoTurnLabel.textContent = isMyTurn ? '🔥 轮到你出牌！' : `⏳ 等待【${state.currentTurnName}】出牌...`;
+    unoTurnLabel.style.color = isMyTurn ? '#34D399' : '#60A5FA';
+  }
+  btnUnoPass.classList.toggle('hidden', isGameOver || !isMyTurn || !state.hasDrawnThisTurn);
+  btnUnoDraw?.classList.toggle('hidden', isGameOver);
+  btnUnoCall?.classList.toggle('hidden', isGameOver);
 
   // 渲染底牌与颜色
   if (state.topCard) {
@@ -147,8 +168,10 @@ socket.on('uno_game_over', (data) => {
   showGameOverModal({
     // title/desc 走 textContent 渲染（不解析 HTML），无需预转义——预转义反而会把 < & 显示成实体字符（审计 R2-44）
     title: `🃏 【${data.winnerName}】赢得 UNO 胜局！`,
-    desc: `获得积分 +${data.earnedScore} 分！`,
-    podium
+    desc: `对手剩余牌分 ${data.earnedScore} 分，胜者至少获得 100 分`,
+    podium,
+    standings: data.scoreboard || [],
+    rules: data.rules || []
   });
 });
 

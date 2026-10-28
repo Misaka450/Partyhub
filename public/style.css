@@ -3424,7 +3424,7 @@ html, body {
 /* 结算战报（颁奖台） */
 .gameover-content { max-width: 440px; }
 .gameover-desc { font-size: 0.82rem; color: var(--text-sub); margin-bottom: 12px; }
-.gameover-body { text-align: left; }
+.gameover-body { text-align: left; max-height: 62vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .podium-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
 .podium-card {
   display: flex;
@@ -3446,6 +3446,41 @@ html, body {
 }
 .podium-detail { font-size: 0.7rem; color: var(--text-muted); flex-shrink: 0; }
 .podium-score { font-family: var(--font-mono); font-size: 0.82rem; font-weight: 800; color: var(--primary); flex-shrink: 0; }
+
+/* 终局计分明细 */
+.score-detail-panel { margin-top: 12px; }
+.score-detail-title {
+  font-size: 0.76rem; font-weight: 800; color: var(--text-sub);
+  margin-bottom: 6px; letter-spacing: 0.02em;
+}
+.score-detail-row {
+  background: var(--bg-sub);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  margin-bottom: 5px;
+  overflow: hidden;
+}
+.score-detail-row summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 10px; cursor: pointer; list-style: none;
+  font-size: 0.78rem; font-weight: 700; color: var(--text-main);
+}
+.score-detail-row summary::-webkit-details-marker { display: none; }
+.score-detail-row summary b { color: var(--primary); font-family: var(--font-mono); }
+.score-detail-body { padding: 0 10px 7px; }
+.score-detail-line {
+  display: flex; justify-content: space-between; gap: 8px;
+  padding: 3px 0; font-size: 0.72rem; color: var(--text-muted);
+  border-top: 1px dashed var(--border);
+}
+.score-detail-line .positive { color: #34D399; font-weight: 700; }
+.score-detail-line .negative { color: #F87171; font-weight: 700; }
+.score-rules { margin-top: 10px; }
+.score-rules ul {
+  margin: 0; padding: 8px 10px 8px 22px;
+  background: var(--bg-sub); border: 1px solid var(--border); border-radius: 9px;
+  font-size: 0.72rem; color: var(--text-muted); line-height: 1.6;
+}
 
 /* 头像挑选弹窗 */
 .modal-card {
@@ -3723,6 +3758,10 @@ html, body {
 .uc-speech-status-bar { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
 .uc-speech-tip { font-size: 0.7rem; color: var(--text-muted); }
 .uc-speaker-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+/* 主区文字发言 */
+.uc-speech-form { display: flex; gap: 6px; width: 100%; max-width: 420px; margin: 6px auto 0; }
+.uc-speech-form input { flex: 1 1 auto; min-width: 0; }
 
 /* 玩家网格 */
 .uc-grid-container { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -4301,6 +4340,14 @@ html, body {
   50% { opacity: 0.25; transform: translateX(-50%) scale(1.35); }
 }
 .bomb-turn-tip { margin-top: 4px; font-size: 0.8rem; font-weight: 800; }
+.bomb-score-strip { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 6px; margin-top: 6px; }
+.bomb-score-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; background: var(--bg-sub); border: 1px solid var(--border);
+  border-radius: 999px; font-size: 0.68rem; color: var(--text-muted);
+}
+.bomb-score-chip b { color: var(--primary); font-family: var(--font-mono); }
+#btn-simon-replay { margin-top: 10px; }
 
 .wires-grid {
   width: 100%;
@@ -8778,6 +8825,18 @@ input:focus:not(:focus-visible) {
 .wb-input-urgent {
   border-color: #EF4444 !important;
   box-shadow: 0 0 16px rgba(239, 68, 68, 0.45) !important;
+}
+
+.wb-input-error {
+  border-color: #F59E0B !important;
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.5) !important;
+  animation: wbInputShake 0.28s ease;
+}
+
+@keyframes wbInputShake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-4px); }
+  75% { transform: translateX(4px); }
 }
 
 /* 7. 极限切披萨完美二等分金色爆闪徽章 */

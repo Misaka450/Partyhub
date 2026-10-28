@@ -1,4 +1,5 @@
 const { shuffle } = require('./shuffle');
+const { awardScore, buildScoreboard } = require('../gameLifecycle');
 
 function generateCubeGrid(round = 1, cubeDiff = 'standard') {
   // 3x3 空间等轴测立方体柱状阵列
@@ -111,14 +112,15 @@ function startRound(room, io, broadcastRoom) {
   room.options = options;
   room.playerAnswers = {};
   room.status = 'CUBE_OBSERVE';
-  room.timeLeft = 6; // 6秒观察时间
+  room.timeLeft = 10; // 10秒观察时间，隐藏支撑块需要更多扫视时间
 
   broadcastRoom(room);
   io.to(room.id).emit('cube_start_observe', {
     grid: room.currentGrid,
-    observeTime: 6,
+    observeTime: 10,
     round: room.round,
-    maxRounds: room.maxRounds
+    maxRounds: room.maxRounds,
+    isTutorial: room.round === 1
   });
 
   io.to(room.id).emit('system_message', `🧊 第 ${room.round}/${room.maxRounds} 轮：仔细观察 3D 几何体，数出立方体总数（包含内部支撑方块）！`);
@@ -138,7 +140,7 @@ function startRound(room, io, broadcastRoom) {
 function startGuessPhase(room, io, broadcastRoom) {
   if (room.gameType !== 'cube-count') return;
   room.status = 'CUBE_GUESSING';
-  room.timeLeft = 10;
+  room.timeLeft = 12;
   room.guessStartTime = Date.now();
 
   io.to(room.id).emit('cube_question', {
@@ -204,7 +206,7 @@ function endRound(room, io, broadcastRoom) {
   clearTimeout(room.roundTimeout);
   room.roundTimeout = null;
 
-  // 正确者按用时排序奖励速度分；答错者扣 30 分防乱试
+  // 正确者按用时排序奖励速度分；答错按接近程度给部分分，不再倒扣
   const correctAnswers = Object.entries(room.playerAnswers)
     .filter(([_, ans]) => ans.isCorrect)
     .sort((a, b) => a[1].timeTaken - b[1].timeTaken);
@@ -213,21 +215,23 @@ function endRound(room, io, broadcastRoom) {
     const player = room.players.find(p => p.token === token);
     if (player) {
       const speedBonus = rank === 0 ? 50 : (rank === 1 ? 30 : 10);
-      const points = 100 + speedBonus;
-      player.score += points;
-      ans.earnedScore = points;
+      awardScore(room, player, 100, '答对奖励', room.round);
+      awardScore(room, player, speedBonus, '速度奖励', room.round);
+      ans.earnedScore = 100 + speedBonus;
     }
   });
 
-  // 答错扣分
+  // 答错：离正确总数越近，部分分越高（最多 25 分）
   Object.entries(room.playerAnswers)
     .filter(([_, ans]) => !ans.isCorrect)
     .forEach(([token, ans]) => {
       const player = room.players.find(p => p.token === token);
-      if (player) {
-        player.score = Math.max(0, player.score - 30);
-        ans.earnedScore = -30;
-      }
+      if (!player) return;
+      const diff = Math.abs((ans.option || 0) - room.totalCubes);
+      const partial = Math.max(0, 30 - diff * 5);
+      if (partial > 0) awardScore(room, player, partial, '接近答案', room.round);
+      ans.earnedScore = partial;
+      ans.diff = diff;
     });
 
   const answersSummary = room.players.map(p => {
@@ -274,7 +278,14 @@ function endGame(room, io, broadcastRoom) {
       name: p.name,
       avatar: p.avatar,
       score: p.score
-    }))
+    })),
+    standings: buildScoreboard(room),
+    rules: [
+      '答对 +100，并按用时获得 +50 / +30 / +10 速度奖',
+      '答错按接近程度获得最多 +25 分，不再倒扣',
+      '观察 10 秒，抢答 12 秒',
+      '被前方方块挡住的支撑柱也计入总数'
+    ]
   });
 
   broadcastRoom(room);

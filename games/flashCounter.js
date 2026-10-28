@@ -1,4 +1,5 @@
 const { shuffle } = require('./shuffle');
+const { awardScore, buildScoreboard } = require('../gameLifecycle');
 
 const ANIMAL_TYPES = [
   { id: 'sheep', name: '绵羊', emoji: '🐑' },
@@ -342,20 +343,21 @@ function endRound(room, io, broadcastRoom) {
     const player = room.players.find(p => p.token === token);
     if (player) {
       const speedBonus = rank === 0 ? 50 : (rank === 1 ? 30 : 10);
-      const points = 100 + speedBonus;
-      player.score += points;
-      ans.earnedScore = points;
+      awardScore(room, player, 100, '答对奖励', room.round);
+      awardScore(room, player, speedBonus, '速度奖励', room.round);
+      ans.earnedScore = 100 + speedBonus;
     }
   });
 
-  // 答错扣 30 分
+  // 答错扣 30 分（未作答不扣分）
   Object.entries(room.playerAnswers)
     .filter(([_, ans]) => !ans.isCorrect)
     .forEach(([token, ans]) => {
       const player = room.players.find(p => p.token === token);
       if (player) {
-        player.score = Math.max(0, player.score - 30);
-        ans.earnedScore = -30;
+        const penalty = -Math.min(30, player.score || 0);
+        if (penalty < 0) awardScore(room, player, penalty, '答错扣分', room.round);
+        ans.earnedScore = penalty;
       }
     });
 
@@ -406,7 +408,14 @@ function endGame(room, io, broadcastRoom) {
       name: p.name,
       avatar: p.avatar,
       score: p.score
-    }))
+    })),
+    standings: buildScoreboard(room),
+    rules: [
+      '答对 +100，按答题速度额外 +50 / +30 / +10',
+      '答错 -30，未作答不扣分',
+      '速度档位描述的是单只动物穿越画面的时长，不是整轮时长',
+      '每轮结束展示个人对错与得分'
+    ]
   });
 
   broadcastRoom(room);
@@ -463,6 +472,8 @@ module.exports = {
   getPublicState,
   startGame,
   submitAnswer,
+  endRound,
+  endGame,
   generateRoundData,
   onPlayerRemoved
 };

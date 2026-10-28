@@ -194,6 +194,21 @@
     init(socket) {
       bindEvents(socket);
     },
+
+    onGameOver() {
+      if (holdChaosInterval) {
+        clearInterval(holdChaosInterval);
+        holdChaosInterval = null;
+      }
+      isHoldingButton = false;
+      hasSubmittedHold = false;
+      const chaosOverlay = document.getElementById('hold-chaos-overlay');
+      if (chaosOverlay) chaosOverlay.classList.add('hidden');
+      if (btnHoldTrigger) {
+        btnHoldTrigger.classList.remove('pressing');
+        btnHoldTrigger.style.pointerEvents = 'none';
+      }
+    },
     renderState(state) {
       ensureDomElements();
       if (displayRoundTag) displayRoundTag.classList.remove('hidden');

@@ -1,4 +1,6 @@
 const { shuffle } = require('./shuffle');
+const { rejectPlayer } = require('../gameFeedback');
+const { awardScore, buildScoreboard } = require('../gameLifecycle');
 
 const QUEST_CONFIGS = {
   5: { good: 3, evil: 2, quests: [2, 3, 2, 3, 3], failsRequired: [1, 1, 1, 1, 1] },
@@ -23,9 +25,10 @@ const ROLE_INFO = {
 function initRoomState(room) {
   room.gameType = 'avalon';
   room.status = 'LOBBY';
-  room.usePercivalMorgana = true;
-  room.useMordred = false;
-  room.useOberon = false;
+  // 保留房主已选配置：initRoomState 会在改设置后重跑，不能用硬编码覆盖
+  if (room.usePercivalMorgana === undefined) room.usePercivalMorgana = true;
+  if (room.useMordred === undefined) room.useMordred = false;
+  if (room.useOberon === undefined) room.useOberon = false;
   if (room.speechMode === undefined) room.speechMode = 'online';
   if (room.speechDuration === undefined) room.speechDuration = 60;
   room.speechOrder = [];
@@ -239,34 +242,58 @@ function selectTeamMember(room, leaderToken, memberToken, io, broadcastRoom) {
   if (idx >= 0) {
     room.selectedTeam.splice(idx, 1);
   } else {
-    if (room.selectedTeam.length < requiredCount) {
-      room.selectedTeam.push(memberToken);
+    if (room.selectedTeam.length >= requiredCount) {
+      rejectPlayer(io, room, leaderToken, 'TEAM_FULL', `队伍已满（${requiredCount} 人），请先取消一名队员`, { action: 'avalon_select_member' });
+      return;
     }
+    room.selectedTeam.push(memberToken);
   }
   broadcastRoom(room);
 }
 
 function submitTeam(room, leaderToken, teamTokens, io, broadcastRoom) {
-  if (room.status !== 'AVALON_TEAM_PROPOSE') return;
+  if (room.status !== 'AVALON_TEAM_PROPOSE') {
+    rejectPlayer(io, room, leaderToken, 'GAME_PHASE_INVALID', '当前不是组队阶段', { action: 'avalon_submit_team' });
+    return;
+  }
   // 人数守卫（审计 R2-08）
-  if (!QUEST_CONFIGS[room.players.length]) return;
+  if (!QUEST_CONFIGS[room.players.length]) {
+    rejectPlayer(io, room, leaderToken, 'INVALID_PLAYER_COUNT', '当前人数无法开始任务', { action: 'avalon_submit_team' });
+    return;
+  }
   const leader = room.players[room.leaderIndex];
-  if (!leader || leader.token !== leaderToken) return;
+  if (!leader || leader.token !== leaderToken) {
+    rejectPlayer(io, room, leaderToken, 'NOT_LEADER', '只有队长可以确认出征队伍', { action: 'avalon_submit_team' });
+    return;
+  }
 
   const count = room.players.length;
   const requiredCount = QUEST_CONFIGS[count].quests[room.currentQuestIndex];
 
-  if (!Array.isArray(teamTokens) || teamTokens.length !== requiredCount) return;
+  if (!Array.isArray(teamTokens) || teamTokens.length !== requiredCount) {
+    rejectPlayer(io, room, leaderToken, 'WRONG_TEAM_SIZE', `请选择 ${requiredCount} 名队员后再确认出征`, { action: 'avalon_submit_team' });
+    return;
+  }
   // 校验队员 token 都真实存在、有阵营身份且不重复，防止伪造/重复成员/观战者混入操纵任务结果
   const uniqueTokens = new Set(teamTokens);
-  if (uniqueTokens.size !== requiredCount) return;
+  if (uniqueTokens.size !== requiredCount) {
+    rejectPlayer(io, room, leaderToken, 'DUPLICATE_MEMBER', '队伍中有重复玩家，请重新选择', { action: 'avalon_submit_team' });
+    return;
+  }
   for (const t of uniqueTokens) {
     const member = room.players.find(p => p.token === t);
-    if (!member || !member.avalonSide) return;
+    if (!member || !member.avalonSide) {
+      rejectPlayer(io, room, leaderToken, 'INVALID_MEMBER', '队伍中包含无效玩家，请重新选择', { action: 'avalon_submit_team' });
+      return;
+    }
   }
 
   room.selectedTeam = teamTokens;
   const teamNames = room.players.filter(p => room.selectedTeam.includes(p.token)).map(p => p.name).join('、');
+  io.to(leader.id).emit('avalon_team_submitted', {
+    teamNames,
+    nextPhase: room.speechMode === 'offline' ? 'vote' : 'speech'
+  });
 
   if (room.speechMode === 'offline') {
     // 线下自由模式：直接开启表决
@@ -334,6 +361,24 @@ function finishCurrentSpeech(room, speakerToken, io, broadcastRoom) {
   }
 }
 
+// 房主跳过剩余麦序：解决发言阶段 60 秒/人导致的长时间“无推进”观感
+function skipToVote(room, playerToken, io, broadcastRoom) {
+  if (room.status !== 'AVALON_SPEECH') {
+    rejectPlayer(io, room, playerToken, 'GAME_PHASE_INVALID', '当前不是发言阶段', { action: 'avalon_skip_speech' });
+    return;
+  }
+  const player = room.players.find(p => p.token === playerToken);
+  if (!player || !player.isHost) {
+    rejectPlayer(io, room, playerToken, 'NOT_HOST', '只有房主可以跳过剩余发言', { action: 'avalon_skip_speech' });
+    return;
+  }
+
+  clearInterval(room.timer);
+  room.timer = null;
+  io.to(room.id).emit('system_message', '⏭️ 房主跳过了剩余发言，直接进入组队表决！');
+  startTeamVotePhase(room, io, broadcastRoom);
+}
+
 function startTeamVotePhase(room, io, broadcastRoom) {
   room.status = 'AVALON_TEAM_VOTE';
   room.teamVotes = {};
@@ -341,7 +386,7 @@ function startTeamVotePhase(room, io, broadcastRoom) {
   broadcastRoom(room);
 
   const teamNames = room.players.filter(p => room.selectedTeam.includes(p.token)).map(p => p.name).join('、');
-  io.to(room.id).emit('system_message', `⚔️ 请全员投票表决是否赞成队伍【${teamNames}】出发！`);
+  io.to(room.id).emit('system_message', `⚔️ 请全员投票表决是否赞成队伍【${teamNames}】出发！30 秒内未投票视为反对。`);
 
   clearInterval(room.timer);
   room.timer = setInterval(() => {
@@ -382,11 +427,15 @@ function tallyTeamVotes(room, io, broadcastRoom) {
   let approves = 0;
   let rejects = 0;
 
-  const voteDetails = room.players.map(p => {
+  const notVotedTokens = [];
+  // 只有正式参战玩家（有阵营身份）参与计票；中途加入的观战者不算赞成/反对
+  const voteDetails = room.players.filter(p => p.avalonSide).map(p => {
     // 说明：未在限时内投票的玩家默认视为“反对”（超时按反对处理），符合阿瓦隆桌游常见节奏
-    const v = room.teamVotes[p.token] !== undefined ? room.teamVotes[p.token] : false;
+    const voted = room.teamVotes[p.token] !== undefined;
+    const v = voted ? room.teamVotes[p.token] : false;
+    if (!voted) notVotedTokens.push(p.token);
     if (v) approves++; else rejects++;
-    return { token: p.token, name: p.name, avatar: p.avatar, approve: v };
+    return { token: p.token, name: p.name, avatar: p.avatar, approve: v, voted };
   });
 
   const passed = approves > rejects;
@@ -395,7 +444,9 @@ function tallyTeamVotes(room, io, broadcastRoom) {
     passed,
     approves,
     rejects,
-    voteDetails
+    voteDetails,
+    notVotedTokens,
+    timeoutVoteRule: '未投票视为反对'
   });
 
   if (passed) {
@@ -634,7 +685,7 @@ function endGame(room, io, broadcastRoom) {
   // 积分奖励
   room.players.forEach(p => {
     if (p.avalonSide === room.winner) {
-      p.score += 200;
+      awardScore(room, p, 200, '阵营胜利奖励', room.currentQuestIndex + 1);
     }
   });
 
@@ -647,14 +698,21 @@ function endGame(room, io, broadcastRoom) {
       role: p.avalonRole || 'spectator',
       roleName: info ? info.name : '观战者',
       side: p.avalonSide || 'spectator',
-      desc: info ? info.desc : '中途加入观战'
+      desc: info ? info.desc : '中途加入观战',
+      score: p.score || 0
     };
   });
 
   io.to(room.id).emit('avalon_game_over', {
     winner: room.winner,
     winReason: room.winReason,
-    allRoles
+    allRoles,
+    standings: buildScoreboard(room),
+    rules: [
+      '获胜阵营的参战玩家每人 +200',
+      '中途加入的观战者不参与计分',
+      '任务结果与刺杀结果以服务器判定为准'
+    ]
   });
 
   broadcastRoom(room);
@@ -726,9 +784,13 @@ module.exports = {
   selectTeamMember,
   submitTeam,
   finishCurrentSpeech,
+  skipToVote,
   castTeamVote,
+  tallyTeamVotes,
   castQuestVote,
+  checkAvalonWin,
   assassinatePlayer,
+  endGame,
   getSecretRoleFor,
   onPlayerRemoved
 };

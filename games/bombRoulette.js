@@ -1,4 +1,5 @@
 const { shuffle } = require('./shuffle');
+const { awardScore, buildScoreboard } = require('../gameLifecycle');
 
 function initRoomState(room) {
   room.gameType = 'bomb-roulette';
@@ -113,14 +114,15 @@ function cutWire(room, playerToken, wireId, io, broadcastRoom) {
   clearInterval(room.timer);
 
   if (wire.isTrap) {
-    // 💥 踩中爆炸！
+    // 💥 踩中爆炸！立即冻结倒计时，避免结算期间显示旧秒数
     room.explodedPlayer = current;
     room.status = 'BOMB_EXPLODED';
+    room.timeLeft = 0;
     
     // 其余所有幸存玩家平分积分
     const survivors = room.players.filter(p => p.token !== current.token);
     survivors.forEach(p => {
-      p.score += 150;
+      awardScore(room, p, 150, '最终幸存奖励', 0);
     });
 
     io.to(room.id).emit('bomb_exploded', {
@@ -137,12 +139,12 @@ function cutWire(room, playerToken, wireId, io, broadcastRoom) {
     room.roundTimeout = setTimeout(() => {
       if (room.gameType !== 'bomb-roulette' || room.status !== 'BOMB_EXPLODED') return;
       endGame(room, io, broadcastRoom);
-    }, 4500);
+    }, 2000);
   } else {
     // 😅 安全剪断！高风险递增加分
     const cutOrder = room.wires.filter(w => w.isCut).length;
     const earnedPoints = 30 + cutOrder * 20;
-    current.score += earnedPoints;
+    awardScore(room, current, earnedPoints, '安全剪线', 0);
     io.to(room.id).emit('wire_cut_safe', {
       wire,
       playerName: current.name,
@@ -157,13 +159,14 @@ function cutWire(room, playerToken, wireId, io, broadcastRoom) {
     if (remainingSafeWires.length === 0) {
       // 全员排雷成功，大获全胜！
       room.status = 'BOMB_ALL_SAFE';
+      room.timeLeft = 0;
       io.to(room.id).emit('system_message', '🎉 奇迹！所有安全引线已被全部剪除，炸弹成功拆解，全员生还！');
       broadcastRoom(room);
       clearTimeout(room.roundTimeout);
       room.roundTimeout = setTimeout(() => {
         if (room.gameType !== 'bomb-roulette' || room.status !== 'BOMB_ALL_SAFE') return;
         endGame(room, io, broadcastRoom);
-      }, 3500);
+      }, 1500);
       return;
     }
 
@@ -185,14 +188,20 @@ function endGame(room, io, broadcastRoom) {
       name: p.name,
       avatar: p.avatar,
       score: p.score
-    }))
+    })),
+    standings: buildScoreboard(room),
+    rules: [
+      '安全剪线按顺序递增：第 1 刀 +50，之后每刀 +20',
+      '最终幸存者额外 +150',
+      '引爆者保留已获得的安全剪线分，不会被清零'
+    ]
   });
 
   broadcastRoom(room);
 }
 
 function getPublicState(room) {
-  const current = room.players[room.currentTurnIndex];
+  const current = room.status === 'GAME_OVER' ? null : room.players[room.currentTurnIndex];
   return {
     gameType: 'bomb-roulette',
     status: room.status,
@@ -250,5 +259,6 @@ module.exports = {
   getPublicState,
   startGame,
   cutWire,
+  endGame,
   onPlayerRemoved
 };

@@ -484,6 +484,19 @@ function slicePolygon(points, p1, p2) {
 // 🎮 游戏生命周期与网络信令逻辑
 // =========================================================================
 
+const { awardScore, buildScoreboard } = require('../gameLifecycle');
+
+function getTolerance(room) {
+  const value = Number(room && room.sliceTolerance);
+  return Number.isFinite(value) ? Math.min(10, Math.max(0.5, value)) : 2.0;
+}
+
+function getAccuracyBonus(diff, tolerance) {
+  if (diff <= tolerance) return 50;
+  if (diff <= tolerance * 2) return 20;
+  return 0;
+}
+
 function initRoomState(room) {
   room.gameType = 'perfect-slice';
   room.status = 'LOBBY';
@@ -492,6 +505,7 @@ function initRoomState(room) {
   room.currentShape = null;
   room.usedShapeNames = [];
   room.playerSlices = {}; // token -> { p1, p2, ratio1, ratio2, diff, score, timeTaken }
+  room.sliceTolerance = getTolerance(room);
   room.timeLeft = 12;
   clearInterval(room.timer);
   room.timer = null;
@@ -588,6 +602,7 @@ function startRound(room, io, broadcastRoom) {
     maxRounds: room.maxRounds,
     shape: room.currentShape,
     targetRatio: room.targetRatio,
+    tolerance: getTolerance(room),
     timeLeft: room.timeLeft
   });
 
@@ -660,11 +675,13 @@ function submitSlice(room, playerToken, p1, p2, io, broadcastRoom) {
     }
   }
 
-  // 基础分 100 - (diff * 15)，切中障碍扣 50 分惩罚
-  let baseScore = Math.max(0, Math.round(100 - diff * 15));
-  if (hitObstacle) {
-    baseScore = Math.max(0, baseScore - 50);
-  }
+  // 基础分 100 - (diff * 15)；容差只决定精度奖，不直接送基础分
+  const tolerance = getTolerance(room);
+  const baseScore = Math.max(0, Math.round(100 - diff * 15));
+  const accuracyBonus = getAccuracyBonus(diff, tolerance);
+  const obstaclePenalty = hitObstacle ? -50 : 0;
+  const rawTotal = baseScore + accuracyBonus + obstaclePenalty;
+  const earnedScore = Math.max(0, rawTotal);
 
   room.playerSlices[playerToken] = {
     p1: cleanP1,
@@ -675,6 +692,10 @@ function submitSlice(room, playerToken, p1, p2, io, broadcastRoom) {
     diff: parseFloat(diff.toFixed(2)),
     hitObstacle,
     baseScore,
+    accuracyBonus,
+    obstaclePenalty,
+    earnedScore,
+    tolerance,
     timeTaken,
     poly1,
     poly2
@@ -688,7 +709,12 @@ function submitSlice(room, playerToken, p1, p2, io, broadcastRoom) {
       ratio2: room.playerSlices[playerToken].ratio2,
       targetRatio,
       diff: room.playerSlices[playerToken].diff,
-      hitObstacle
+      hitObstacle,
+      tolerance,
+      baseScore,
+      accuracyBonus,
+      obstaclePenalty,
+      earnedScore
     });
     if (hitObstacle) {
       io.to(player.id).emit('system_message', '⚠️ 刀刃切到了【🌶️ 辣椒】！避障失败扣除 50 分！');
@@ -716,12 +742,16 @@ function endRound(room, io, broadcastRoom) {
 
   sorted.forEach(([token, sliceData]) => {
     const player = room.players.find(p => p.token === token);
-    if (player) {
-      const accuracyBonus = sliceData.diff <= 0.5 ? 50 : (sliceData.diff <= 1.5 ? 20 : 0);
-      const totalEarned = sliceData.baseScore + accuracyBonus;
-      player.score += totalEarned;
-      sliceData.earnedScore = totalEarned;
-    }
+    if (!player) return;
+    const baseScore = sliceData.baseScore || 0;
+    const accuracyBonus = sliceData.accuracyBonus || 0;
+    const obstaclePenalty = sliceData.obstaclePenalty || 0;
+    awardScore(room, player, baseScore, '切分基础分', room.round);
+    if (accuracyBonus > 0) awardScore(room, player, accuracyBonus, '精度奖', room.round);
+    if (obstaclePenalty < 0) awardScore(room, player, obstaclePenalty, '切中辣椒', room.round);
+    const rawTotal = baseScore + accuracyBonus + obstaclePenalty;
+    if (rawTotal < 0) awardScore(room, player, -rawTotal, '保底修正', room.round);
+    sliceData.earnedScore = Math.max(0, rawTotal);
   });
 
   const summary = room.players.map(p => {
@@ -736,10 +766,14 @@ function endRound(room, io, broadcastRoom) {
     };
   });
 
+  const bestSlice = sorted[0] ? sorted[0][1] : null;
   io.to(room.id).emit('slice_round_summary', {
     shape: room.currentShape,
     summary,
-    bestCutter: sorted[0] ? room.players.find(p => p.token === sorted[0][0])?.name : '无'
+    tolerance: getTolerance(room),
+    bestCutter: sorted[0] ? room.players.find(p => p.token === sorted[0][0])?.name : '无',
+    bestRatio: bestSlice ? `${bestSlice.ratio1}% : ${bestSlice.ratio2}%` : '',
+    bestDiff: bestSlice ? bestSlice.diff : null
   });
 
   io.to(room.id).emit('system_message', `🎯 本轮最佳刀工：【${sorted[0] ? room.players.find(p => p.token === sorted[0][0])?.name : '无'}】（误差仅 ±${sorted[0] ? sorted[0][1].diff : '--'}%）！`);
@@ -762,12 +796,20 @@ function endGame(room, io, broadcastRoom) {
   clearInterval(room.timer);
 
   const sortedPlayers = [...room.players].sort((a, b) => b.score - a.score);
+  const tolerance = getTolerance(room);
   io.to(room.id).emit('slice_game_over', {
     podium: sortedPlayers.slice(0, 3).map(p => ({
       name: p.name,
       avatar: p.avatar,
       score: p.score
-    }))
+    })),
+    standings: buildScoreboard(room),
+    rules: [
+      '基础分 = 100 - 误差百分比 × 15',
+      `误差 ≤ ±${tolerance}% 获得 +50 精度奖，≤ ±${(tolerance * 2).toFixed(1)}% 获得 +20`,
+      '切中辣椒 -50 分',
+      '每轮固定 12 秒，时间到未下刀得 0 分'
+    ]
   });
 
   broadcastRoom(room);
@@ -781,6 +823,8 @@ function getPublicState(room) {
     maxRounds: room.maxRounds,
     timeLeft: room.timeLeft,
     shape: room.currentShape,
+    targetRatio: room.targetRatio || 50.0,
+    tolerance: getTolerance(room),
     slicedTokens: Object.keys(room.playerSlices || {})
   };
 }
@@ -824,5 +868,7 @@ module.exports = {
   generateShape,
   slicePolygon,
   polygonArea,
+  getTolerance,
+  getAccuracyBonus,
   onPlayerRemoved
 };

@@ -37,6 +37,7 @@
   const flashDirectInput = document.getElementById('flash-direct-input');
 
   const bombTurnTip = document.getElementById('bomb-turn-tip');
+  const bombScoreStrip = document.getElementById('bomb-score-strip');
   const wiresGrid = document.getElementById('wires-grid');
 
   const bcDigitsDisplay = document.getElementById('bc-digits-display');
@@ -44,6 +45,7 @@
   const btnBcClear = document.getElementById('btn-bc-clear');
   const btnBcSubmit = document.getElementById('btn-bc-submit');
   let currentBcInput = '';
+  let pendingBcGuess = '';
 
   const wbKeywordBadge = document.getElementById('wb-keyword-badge');
   const wbTurnStatus = document.getElementById('wb-turn-status');
@@ -210,8 +212,29 @@
       const isMyTurn = (state.currentTurnToken === myToken);
 
       if (bombTurnTip) {
-        bombTurnTip.textContent = isMyTurn ? '🔥 轮到你剪线！请选择一根引线！' : `⏳ 等待【${state.currentTurnName}】拆弹...`;
-        bombTurnTip.style.color = isMyTurn ? '#EF4444' : '#FBBF24';
+        if (state.status === 'GAME_OVER') {
+          bombTurnTip.textContent = '🏁 本局已结束，等待房主开启下一局';
+          bombTurnTip.style.color = '#9CA3AF';
+        } else if (state.status === 'BOMB_EXPLODED' || state.status === 'BOMB_ALL_SAFE') {
+          bombTurnTip.textContent = '⏳ 结算中...';
+          bombTurnTip.style.color = '#9CA3AF';
+        } else {
+          bombTurnTip.textContent = isMyTurn ? '🔥 轮到你剪线！请选择一根引线！' : `⏳ 等待【${state.currentTurnName}】拆弹...`;
+          bombTurnTip.style.color = isMyTurn ? '#EF4444' : '#FBBF24';
+        }
+      }
+
+      if (bombScoreStrip) {
+        bombScoreStrip.innerHTML = '';
+        state.players
+          .slice()
+          .sort((a, b) => (b.score || 0) - (a.score || 0))
+          .forEach(p => {
+            const chip = document.createElement('span');
+            chip.className = 'bomb-score-chip';
+            chip.innerHTML = `<span>${escapeHtml(p.avatar || '🐱')} ${escapeHtml(p.name)}</span><b>${p.score || 0}</b>`;
+            bombScoreStrip.appendChild(chip);
+          });
       }
 
       if (wiresGrid) {
@@ -268,20 +291,45 @@
     });
   }
 
+  function submitBcGuess() {
+    if (currentBcInput.length === 4) {
+      const ws = window.socket;
+      // 提交后不清空：等服务端 bc_guess_result 回执，避免非法输入被静默清空
+      pendingBcGuess = currentBcInput;
+      if (ws) ws.emit('bc_submit_guess', { guess: currentBcInput });
+      playSound('card');
+    } else {
+      showToast('请输入 4 位互不重复的数字！', '⚠️');
+    }
+  }
+
   if (btnBcSubmit && !btnBcSubmit._bcBound) {
     btnBcSubmit._bcBound = true;
-    btnBcSubmit.addEventListener('click', () => {
-      if (currentBcInput.length === 4) {
-        const ws = window.socket;
-        if (ws) ws.emit('bc_submit_guess', { guess: currentBcInput });
-        currentBcInput = '';
-        updateBcDisplay();
-        playSound('card');
-      } else {
-        showToast('请输入 4 位互不重复的数字！', '⚠️');
-      }
-    });
+    btnBcSubmit.addEventListener('click', submitBcGuess);
   }
+
+  // 键盘直输：数字键填入、Backspace 删除、Enter 提交
+  document.addEventListener('keydown', (e) => {
+    if (!currentRoomState || currentRoomState.gameType !== 'bulls-and-cows') return;
+    if (currentRoomState.status !== 'BC_PLAYING') return;
+    const target = e.target;
+    const tag = target && target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (target && target.isContentEditable)) return;
+
+    if (/^[0-9]$/.test(e.key)) {
+      if (currentBcInput.length < 4 && !currentBcInput.includes(e.key)) {
+        currentBcInput += e.key;
+        updateBcDisplay();
+        playSound('tick');
+      }
+    } else if (e.key === 'Backspace') {
+      currentBcInput = currentBcInput.slice(0, -1);
+      updateBcDisplay();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      submitBcGuess();
+    }
+  });
 
   window.PartyGames['bulls-and-cows'] = {
     renderState(state) {
@@ -316,8 +364,8 @@
       const word = wbInput.value.trim();
       if (word) {
         const ws = window.socket;
+        // 不在本地清空：等服务端 action_accepted 回执，非法词语需要保留让玩家修改
         if (ws) ws.emit('word_bomb_submit', { word });
-        wbInput.value = '';
         playSound('card');
       }
     });
@@ -327,7 +375,19 @@
     renderState(state) {
       if (displayRoundTag) displayRoundTag.classList.add('hidden');
       const myToken = window.myPlayerToken;
-      const isMyTurn = (state.currentTurnToken === myToken);
+      const isMyTurn = state.status !== 'GAME_OVER' && (state.currentTurnToken === myToken);
+
+      if (state.status === 'GAME_OVER') {
+        if (wbTurnStatus) {
+          wbTurnStatus.textContent = '🏁 本局已结束，等待房主开启下一局';
+          wbTurnStatus.style.color = '#9CA3AF';
+        }
+        if (wordHintBox) wordHintBox.textContent = '本局已结束';
+        if (wbInput) wbInput.disabled = true;
+        if (wbKeywordBadge) wbKeywordBadge.classList.remove('bomb-trembling');
+        return;
+      }
+      if (wbInput) wbInput.disabled = false;
 
       if (wbKeywordBadge) {
         if (state.ruleMode === 'START') {
@@ -357,7 +417,7 @@
 
       const isUrgent = isMyTurn && (state.timeLeft <= 4);
       if (wbKeywordBadge) wbKeywordBadge.classList.toggle('bomb-trembling', isUrgent);
-      if (wbWordInput) wbWordInput.classList.toggle('wb-input-urgent', isUrgent);
+      if (wbInput) wbInput.classList.toggle('wb-input-urgent', isUrgent);
     }
   };
 
@@ -428,6 +488,16 @@
 
     ws.on('flash_question', (data) => {
       resetFlashForm();
+      // 作答阶段清掉上一阶段的飞掠画面，避免背景残留干扰读题
+      if (flashRunnersLayer) flashRunnersLayer.innerHTML = '';
+      if (flashReadyBanner) flashReadyBanner.classList.add('hidden');
+      if (flashCtx) {
+        const { w, h, dpr } = initFlashCanvasResolution();
+        flashCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        flashCtx.clearRect(0, 0, w, h);
+      }
+      if (wordHintBox) wordHintBox.textContent = `作答阶段：${data.questionPrompt || '选择正确答案'}`;
+
       if (data.questionType === 'COMPARE') {
         if (flashTargetEmoji) flashTargetEmoji.textContent = '⚖️';
         if (flashTargetName) flashTargetName.textContent = data.questionPrompt || '谁更多？';
@@ -461,14 +531,27 @@
       playSound('fanfare');
       const ansDisplay = data.correctOption ? String(data.correctOption) : `${data.targetCount}`;
       const promptText = data.questionPrompt ? `🎯 正解：【${ansDisplay}】` : `🎯 正确数量：${data.targetCount} 只 ${data.targetAnimal ? data.targetAnimal.emoji : ''}`;
-      showRevealModal(promptText, `${ansDisplay}`, 3500);
+      let detailHtml = '<div style="display:grid;gap:6px;margin-top:6px;text-align:left">';
+      (data.answersSummary || []).forEach(p => {
+        detailHtml += `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:6px;font-size:0.8rem">
+            <span>${escapeHtml(p.avatar)} <b>${escapeHtml(p.name)}</b> 答 ${escapeHtml(String(p.option))}</span>
+            <span style="font-weight:700;color:${p.isCorrect ? 'var(--success)' : 'var(--danger)'}">${p.isCorrect ? '✅' : '❌'} ${p.earnedScore >= 0 ? '+' : ''}${p.earnedScore || 0}分</span>
+          </div>
+        `;
+      });
+      detailHtml += '</div>';
+      if (wordHintBox) wordHintBox.textContent = '本轮结束，正在结算...';
+      showRevealModal(promptText, `${ansDisplay}`, 3500, detailHtml);
     });
 
     ws.on('flash_game_over', (data) => {
       showGameOverModal({
         title: '🏆 瞬间数羊 终局战报',
         desc: '动态视力巅峰王者诞生！',
-        podium: data.podium || []
+        podium: data.podium || [],
+        standings: data.standings || [],
+        rules: data.rules || []
       });
     });
 
@@ -480,14 +563,16 @@
 
     ws.on('bomb_exploded', (data) => {
       playSound('boom');
-      showRevealModal('💥 BOOM！！！炸弹引爆！', `💀 ${data.victimName}`, 4000);
+      showRevealModal('💥 BOOM！！！炸弹引爆！', `💀 ${data.victimName}`, 1800);
     });
 
     ws.on('bomb_game_over', (data) => {
       showGameOverModal({
         title: '💣 拆弹轮盘 对决结束',
         desc: data.explodedPlayer ? `【${data.explodedPlayer.name}】触发了爆炸引线！` : '全员奇迹生还！',
-        podium: data.podium || []
+        podium: data.podium || [],
+        standings: data.standings || [],
+        rules: data.rules || []
       });
     });
 
@@ -500,6 +585,12 @@
 
     ws.on('bc_guess_result', (data) => {
       playSound(data.a === 4 ? 'correct' : 'tick');
+      // 只清空“刚刚提交的那一注”，避免把玩家已经输入的新一注也清掉
+      if (currentBcInput === pendingBcGuess) {
+        currentBcInput = '';
+        updateBcDisplay();
+      }
+      pendingBcGuess = '';
       if (bcLogList) {
         bcLogList.innerHTML = '';
         data.history.forEach((h, idx) => {
@@ -540,8 +631,31 @@
       showGameOverModal({
         title: '💥 词汇炸弹 决出胜者！',
         desc: `最终幸存王者：【${data.winnerName}】！`,
-        podium: data.podium || []
+        podium: data.podium || [],
+        standings: data.standings || [],
+        rules: data.rules || []
       });
+    });
+
+    // 服务端确认后再清空词汇炸弹输入框
+    ws.on('action_accepted', (data) => {
+      if (data && data.action === 'word_bomb_submit' && wbInput) {
+        if (wbInput.value.trim() === data.word) wbInput.value = '';
+        wbInput.classList.remove('wb-input-error');
+      }
+    });
+
+    // 被拒绝时保留玩家输入，并短暂标红提示修改
+    ws.on('action_rejected', (data) => {
+      if (!data) return;
+      if (data.action === 'bc_submit_guess') {
+        pendingBcGuess = '';
+        return;
+      }
+      if (data.action !== 'word_bomb_submit' || !wbInput) return;
+      wbInput.classList.add('wb-input-error');
+      wbInput.focus();
+      setTimeout(() => wbInput.classList.remove('wb-input-error'), 1200);
     });
   }
 

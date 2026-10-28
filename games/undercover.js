@@ -1,6 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const { shuffle } = require('./shuffle');
+const { awardScore, buildScoreboard } = require('../gameLifecycle');
+const { rejectPlayer } = require('../gameFeedback');
 
 let wordPairs = [];
 try {
@@ -407,11 +409,13 @@ function checkWinCondition(room, io, broadcastRoom) {
 
     // 奖励积分
     room.players.forEach(p => {
-      if (winningTeam === 'civilians' && p.role === 'civilian') p.score += 150;
-      if (winningTeam === 'undercovers' && p.role === 'undercover') p.score += 200;
-      if (winningTeam === 'blank' && p.role === 'blank') p.score += 250;
+      let winBonus = 0;
+      if (winningTeam === 'civilians' && p.role === 'civilian') winBonus = 150;
+      if (winningTeam === 'undercovers' && p.role === 'undercover') winBonus = 200;
+      if (winningTeam === 'blank' && p.role === 'blank') winBonus = 250;
+      if (winBonus > 0) awardScore(room, p, winBonus, '阵营胜利奖励', room.round);
       // 必须是参战分配过角色的玩家存活才能加分，防止中途加入的观战者白拿分（审计 L4）
-      if (p.role && p.alive) p.score += 50;
+      if (p.role && p.alive) awardScore(room, p, 50, '存活奖励', room.round);
     });
 
     const allRoles = room.players.map(p => ({
@@ -419,7 +423,8 @@ function checkWinCondition(room, io, broadcastRoom) {
       avatar: p.avatar,
       role: p.role || 'spectator', // 中途加入的观战者无身份，结算时如实标注避免误导
       word: p.word || '',
-      alive: p.alive
+      alive: p.alive,
+      score: p.score || 0
     }));
 
     io.to(room.id).emit('uc_game_over', {
@@ -427,7 +432,13 @@ function checkWinCondition(room, io, broadcastRoom) {
       winReason,
       civWord: room.civWord,
       spyWord: room.spyWord,
-      allRoles
+      allRoles,
+      standings: buildScoreboard(room),
+      rules: [
+        '获胜阵营奖励：平民 +150 / 卧底 +200 / 白板 +250',
+        '存活且已分配角色的玩家额外 +50',
+        '中途加入的观战者不参与计分'
+      ]
     });
 
     broadcastRoom(room);
@@ -437,6 +448,36 @@ function checkWinCondition(room, io, broadcastRoom) {
     io.to(room.id).emit('system_message', `🔔 进入第 ${room.round} 轮发言！`);
     startSpeakingPhase(room, io, broadcastRoom);
   }
+}
+
+// 主发言区文字发言：只发给本局参战玩家，避免出局者/旁观者看到暗词讨论
+function submitSpeech(room, playerToken, text, io, broadcastRoom) {
+  if (room.status !== 'UC_SPEAKING') {
+    rejectPlayer(io, room, playerToken, 'GAME_PHASE_INVALID', '当前不是发言阶段', { action: 'uc_send_speech' });
+    return;
+  }
+  const currentSpeakerToken = room.speechOrder && room.speechOrder[room.currentSpeakerIndex];
+  if (currentSpeakerToken !== playerToken) {
+    rejectPlayer(io, room, playerToken, 'NOT_YOUR_SPEECH', '还没轮到你发言', { action: 'uc_send_speech' });
+    return;
+  }
+  const player = room.players.find(p => p.token === playerToken);
+  if (!player) return;
+  if (typeof text !== 'string' || !text.trim()) {
+    rejectPlayer(io, room, playerToken, 'EMPTY_SPEECH', '请输入发言内容', { action: 'uc_send_speech' });
+    return;
+  }
+
+  const payload = {
+    type: 'undercover',
+    avatar: player.avatar,
+    sender: player.name,
+    text: text.trim().slice(0, 200)
+  };
+  room.players
+    .filter(p => p.role && p.alive !== false)
+    .forEach(p => io.to(p.id).emit('chat_message', payload));
+  io.to(player.id).emit('action_accepted', { action: 'uc_send_speech' });
 }
 
 function getPublicState(room) {
@@ -505,6 +546,7 @@ module.exports = {
   getPublicState,
   startGame,
   finishCurrentSpeech,
+  submitSpeech,
   castVote,
   onPlayerRemoved
 };

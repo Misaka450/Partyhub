@@ -23,6 +23,8 @@
   let ucSpeakerName = null;
   let ucSpeakerAvatar = null;
   let ucSpeechTip = null;
+  let ucSpeechForm = null;
+  let ucSpeechInput = null;
   let ucStageDesc = null;
   let ucPlayerGrid = null;
   let displayRoundTag = null;
@@ -37,6 +39,8 @@
     if (!ucSpeakerName) ucSpeakerName = document.getElementById('uc-speaker-name');
     if (!ucSpeakerAvatar) ucSpeakerAvatar = document.getElementById('uc-speaker-avatar');
     if (!ucSpeechTip) ucSpeechTip = document.getElementById('uc-speech-tip');
+    if (!ucSpeechForm) ucSpeechForm = document.getElementById('uc-speech-form');
+    if (!ucSpeechInput) ucSpeechInput = document.getElementById('uc-speech-input');
     if (!ucStageDesc) ucStageDesc = document.getElementById('uc-stage-desc');
     if (!ucPlayerGrid) ucPlayerGrid = document.getElementById('uc-player-grid');
     if (!displayRoundTag) displayRoundTag = document.getElementById('display-round-tag');
@@ -67,6 +71,28 @@
       window.addEventListener('touchcancel', hide);
       ucSecretCard.addEventListener('click', () => {
         ucSecretCard.classList.toggle('masked');
+      });
+    }
+
+    if (ucSpeechForm && !ucSpeechForm._eventsBound) {
+      ucSpeechForm._eventsBound = true;
+      ucSpeechForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (!ucSpeechInput) return;
+        const text = ucSpeechInput.value.trim();
+        if (!text) return;
+        if (socket) socket.emit('uc_send_speech', { text });
+        if (window.playSound) window.playSound('card');
+      });
+    }
+
+    if (socket && !socket._ucSpeechBound) {
+      socket._ucSpeechBound = true;
+      socket.on('action_accepted', (data) => {
+        if (data && data.action === 'uc_send_speech' && ucSpeechInput) {
+          ucSpeechInput.value = '';
+          ucSpeechInput.focus();
+        }
       });
     }
 
@@ -135,22 +161,26 @@
         </div>
       `;
 
-      const podium = (data.allRoles || []).map(p => {
-        const roleTag = p.role === 'undercover' ? '🕵️ 卧底' : (p.role === 'blank' ? '⚪ 白板' : '🧑‍🌾 平民');
-        return {
-          avatar: p.avatar,
-          name: p.name,
-          detail: `(${roleTag}) · ${p.word || '无词'}`,
-          score: p.score || 0
-        };
-      });
+      const podium = [...(data.allRoles || [])]
+        .sort((a, b) => (b.score || 0) - (a.score || 0))
+        .map(p => {
+          const roleTag = p.role === 'undercover' ? '🕵️ 卧底' : (p.role === 'blank' ? '⚪ 白板' : '🧑‍🌾 平民');
+          return {
+            avatar: p.avatar,
+            name: p.name,
+            detail: `(${roleTag}) · ${p.word || '无词'}`,
+            score: p.score || 0
+          };
+        });
 
       if (window.showGameOverModal) {
         window.showGameOverModal({
           title,
           desc: data.winReason || '',
           extraHtml,
-          podium
+          podium,
+          standings: data.standings || [],
+          rules: data.rules || []
         });
       }
     });
@@ -168,6 +198,8 @@
       const myToken = window.myPlayerToken;
       const isMySpeechTurn = (state.currentSpeakerToken === myToken && state.status === 'UC_SPEAKING');
       if (btnFinishSpeech) btnFinishSpeech.classList.toggle('hidden', !isMySpeechTurn);
+      if (ucSpeechForm) ucSpeechForm.classList.toggle('hidden', !isMySpeechTurn);
+      if (ucSpeechInput) ucSpeechInput.disabled = !isMySpeechTurn;
       if (btnUcMicToggle) {
         btnUcMicToggle.classList.toggle('hidden', !isMySpeechTurn);
         if (isMySpeechTurn && window.voiceManager) {
@@ -186,7 +218,7 @@
 
       if (ucSpeechTip) {
         if (state.status === 'UC_SPEAKING') {
-          ucSpeechTip.textContent = isMySpeechTurn ? '轮到你发言（可开麦或打字）' : '正在发言中...';
+          ucSpeechTip.textContent = isMySpeechTurn ? '轮到你发言（主区打字或开麦，仅参战玩家可见）' : '正在发言中...';
         } else {
           ucSpeechTip.textContent = '等待进入下一阶段';
         }

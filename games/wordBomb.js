@@ -1,5 +1,7 @@
 const fs = require('fs');
 const path = require('path');
+const { rejectPlayer } = require('../gameFeedback');
+const { awardScore, buildScoreboard } = require('../gameLifecycle');
 
 const KEYWORDS = [
   '天', '地', '人', '心', '水', '火', '山', '风', '月', '日',
@@ -109,7 +111,8 @@ function startGame(room, io, broadcastRoom) {
 
 function startTurnTimer(room, io, broadcastRoom) {
   clearInterval(room.timer);
-  room.timeLeft = Math.max(3, room.baseTime - (room.timeLeftPenalty || 0));
+  // baseTime 每次传递会 -0.2，必须先取整，否则倒计时会出现 -0.1999 这类负数
+  room.timeLeft = Math.max(3, Math.floor(room.baseTime - (room.timeLeftPenalty || 0)));
   room.timeLeftPenalty = 0; // 消耗惩罚
   room.turnStartAt = Date.now();
 
@@ -119,6 +122,7 @@ function startTurnTimer(room, io, broadcastRoom) {
   room.timer = setInterval(() => {
     room.timeLeft -= 1;
     if (room.timeLeft <= 0) {
+      room.timeLeft = 0;
       clearInterval(room.timer);
       explodeBomb(room, current, io, broadcastRoom);
     } else {
@@ -137,36 +141,36 @@ function submitWord(room, playerToken, wordInput, io, broadcastRoom) {
 
   const word = wordInput.trim();
   if (word.length < 2) {
-    io.to(current.id).emit('system_message', '⚠️ 词语长度至少为 2 个字！');
+    rejectPlayer(io, room, current.token, 'WORD_TOO_SHORT', '词语长度至少为 2 个字', { action: 'word_bomb_submit' });
     return;
   }
   // 长度上限防御：防止超长字符串进入聊天广播与词库比对
   if (word.length > 12) {
-    io.to(current.id).emit('system_message', '⚠️ 词语长度不能超过 12 个字！');
+    rejectPlayer(io, room, current.token, 'WORD_TOO_LONG', '词语长度不能超过 12 个字', { action: 'word_bomb_submit' });
     return;
   }
 
   if (!word.includes(room.currentKeyword)) {
-    io.to(current.id).emit('system_message', `⚠️ 必须包含关键字【${room.currentKeyword}】！`);
+    rejectPlayer(io, room, current.token, 'WORD_MISSING_KEYWORD', `必须包含关键字【${room.currentKeyword}】`, { action: 'word_bomb_submit' });
     return;
   }
 
   // 规则限定模式校验（首字/尾字/成语）
   if (room.ruleMode === 'START' && !word.startsWith(room.currentKeyword)) {
-    io.to(current.id).emit('system_message', `⚠️ 本轮规则限制：必须以【${room.currentKeyword}】开头！`);
+    rejectPlayer(io, room, current.token, 'WORD_RULE_START', `必须以【${room.currentKeyword}】开头`, { action: 'word_bomb_submit' });
     return;
   }
   if (room.ruleMode === 'END' && !word.endsWith(room.currentKeyword)) {
-    io.to(current.id).emit('system_message', `⚠️ 本轮规则限制：必须以【${room.currentKeyword}】结尾！`);
+    rejectPlayer(io, room, current.token, 'WORD_RULE_END', `必须以【${room.currentKeyword}】结尾`, { action: 'word_bomb_submit' });
     return;
   }
   if (room.ruleMode === 'IDIOM' && word.length !== 4) {
-    io.to(current.id).emit('system_message', `⚠️ 本轮规则限制：必须是包含【${room.currentKeyword}】的四字成语！`);
+    rejectPlayer(io, room, current.token, 'WORD_RULE_IDIOM', `必须是包含【${room.currentKeyword}】的四字成语`, { action: 'word_bomb_submit' });
     return;
   }
 
   if (room.usedWords.has(word)) {
-    io.to(current.id).emit('system_message', `⚠️ 词语【${word}】已被使用过！`);
+    rejectPlayer(io, room, current.token, 'WORD_USED', `词语【${word}】已被使用过`, { action: 'word_bomb_submit' });
     return;
   }
 
@@ -174,7 +178,7 @@ function submitWord(room, playerToken, wordInput, io, broadcastRoom) {
   if (!validWordSet.has(word)) {
     const isChineseOnly = /^[\u4e00-\u9fa5]{2,6}$/.test(word);
     if (!isChineseOnly) {
-      io.to(current.id).emit('system_message', '⚠️ 请输入纯中文合法词语或成语！');
+      rejectPlayer(io, room, current.token, 'WORD_INVALID', '请输入纯中文词语或成语', { action: 'word_bomb_submit' });
       return;
     }
   }
@@ -183,8 +187,11 @@ function submitWord(room, playerToken, wordInput, io, broadcastRoom) {
 
   // 成功通过！
   room.usedWords.add(word);
-  current.score += 40;
+  awardScore(room, current, 40, '传弹成功', 0);
   clearInterval(room.timer);
+
+  // 明确回执：客户端收到后才清空输入框，避免“已发出但没生效”时误清空
+  io.to(current.id).emit('action_accepted', { action: 'word_bomb_submit', word });
 
   io.to(room.id).emit('chat_message', {
     type: 'correct',
@@ -239,6 +246,7 @@ function advanceAliveTurn(room, reverse = false) {
 
 function explodeBomb(room, victim, io, broadcastRoom) {
   room.status = 'BOMB_EXPLODED';
+  room.timeLeft = 0;
   clearInterval(room.timer);
 
   // 防御：victim 可能已被移出房间（生命值条目不存在），按 0 处理
@@ -307,7 +315,7 @@ function endGame(room, winner, io, broadcastRoom) {
   room.status = 'GAME_OVER';
   clearInterval(room.timer);
 
-  if (winner) winner.score += 200;
+  if (winner) awardScore(room, winner, 200, '最终幸存奖励', 0);
 
   const sortedPlayers = [...room.players].sort((a, b) => b.score - a.score);
   io.to(room.id).emit('word_bomb_game_over', {
@@ -317,14 +325,21 @@ function endGame(room, winner, io, broadcastRoom) {
       name: p.name,
       avatar: p.avatar,
       score: p.score
-    }))
+    })),
+    standings: buildScoreboard(room),
+    rules: [
+      '传弹成功每次 +40',
+      '最终幸存额外 +200',
+      '2.2 秒内神速传弹只缩短下家引信，不加分',
+      '四字成语触发方向反转，不加分'
+    ]
   });
 
   broadcastRoom(room);
 }
 
 function getPublicState(room) {
-  const current = findCurrentPlayer(room);
+  const current = room.status === 'GAME_OVER' ? null : findCurrentPlayer(room);
   return {
     gameType: 'word-bomb',
     status: room.status,
@@ -343,5 +358,6 @@ module.exports = {
   getPublicState,
   startGame,
   submitWord,
+  endGame,
   onPlayerRemoved
 };

@@ -1,6 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const { shuffle } = require('./shuffle');
+const { awardScore, buildScoreboard } = require('../gameLifecycle');
+const { buildStroke, detectTextLikeStrokes } = require('../drawTextGuard');
 
 let categorizedWords = {
   food: ["西瓜", "苹果", "香蕉", "火锅", "奶茶", "披萨", "冰淇淋", "烤鸭", "寿司", "汉堡"],
@@ -79,6 +81,7 @@ function initRoomState(room) {
   room.customWords = room.customWords || [];
   room.enableHints = room.enableHints !== false;
   room.hintGiven = false;
+  room.drawGuard = { strokes: [], current: null, warnedAt: 0 };
   room.status = 'LOBBY';
   clearInterval(room.timer);
   room.timer = null;
@@ -92,7 +95,7 @@ function getPublicState(room) {
   return {
     gameType: 'draw-guess',
     status: room.status,
-    round: room.round,
+    round: Math.min(room.round, room.maxRounds),
     maxRounds: room.maxRounds,
     timeLeft: room.timeLeft,
     drawerName: currentDrawer ? currentDrawer.name : '',
@@ -115,6 +118,11 @@ function startTurn(room, io, broadcastRoom) {
   }
 
   if (room.currentDrawerIndex >= room.players.length) {
+    // 先判断是否已打满设置轮数，避免最终状态出现“第 3/2 轮”
+    if (room.round >= room.maxRounds) {
+      endGame(room, io, broadcastRoom);
+      return;
+    }
     room.currentDrawerIndex = 0;
     room.round += 1;
   }
@@ -128,6 +136,7 @@ function startTurn(room, io, broadcastRoom) {
     p.hasGuessed = false;
     p.isDrawing = false;
   });
+  room.drawGuard = { strokes: [], current: null, warnedAt: 0 };
 
   const drawer = room.players[room.currentDrawerIndex];
   if (!drawer) {
@@ -192,8 +201,10 @@ function applySelectedWord(room, drawer, chosenWord, io, broadcastRoom) {
   room.currentCategory = findCategoryOfWord(chosenWord);
   room.status = 'DRAWING';
   room.timeLeft = room.roundTime || 60;
+  room.drawGuard = { strokes: [], current: null, warnedAt: 0 };
 
   broadcastRoom(room);
+  io.to(drawer.id).emit('draw_word', { word: room.currentWord, category: room.currentCategory });
   io.to(drawer.id).emit('your_turn_to_draw', { word: room.currentWord, category: room.currentCategory });
   io.to(room.id).emit('system_message', `🎨 轮到【${drawer.name}】作画，大家快来猜！`);
 
@@ -226,11 +237,12 @@ function handleGuess(room, player, text, io, broadcastRoom) {
     const baseScore = 100;
     const timeBonus = Math.floor(room.timeLeft * 1.5);
     const scoreEarned = baseScore + timeBonus;
-    player.score += scoreEarned;
+    awardScore(room, player, baseScore, '猜中奖励', room.round);
+    if (timeBonus > 0) awardScore(room, player, timeBonus, '剩余时间奖励', room.round);
 
     const drawer = room.players[room.currentDrawerIndex];
     if (drawer) {
-      drawer.score += 50;
+      awardScore(room, drawer, 50, '画师助攻', room.round);
     }
 
     io.to(room.id).emit('chat_message', {
@@ -299,7 +311,14 @@ function endGame(room, io, broadcastRoom) {
       name: p.name,
       avatar: p.avatar,
       score: p.score
-    }))
+    })),
+    standings: buildScoreboard(room),
+    rules: [
+      '猜中基础分 +100',
+      '剩余时间奖励：每剩 1 秒 +1.5 分（向下取整）',
+      '画师每有一名玩家猜中 +50',
+      '画师不得书写汉字或直接写出答案'
+    ]
   });
 
   broadcastRoom(room);

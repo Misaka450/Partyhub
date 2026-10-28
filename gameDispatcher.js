@@ -17,6 +17,7 @@
  */
 
 const { checkActionAllowed } = require('./fsmEngine');
+const { rejectSocket } = require('./gameFeedback');
 
 /**
  * 注册所有小游戏动作与处理函数的映射字典
@@ -39,6 +40,12 @@ function createActionRegistry(engines) {
       gameType: 'undercover',
       handler: (ctx) => {
         ctx.safeCall(engines['undercover'].finishCurrentSpeech, ctx.room, ctx.playerToken, ctx.io, ctx.broadcastRoom);
+      }
+    },
+    'uc_send_speech': {
+      gameType: 'undercover',
+      handler: (ctx, payload) => {
+        ctx.safeCall(engines['undercover'].submitSpeech, ctx.room, ctx.playerToken, payload?.text, ctx.io, ctx.broadcastRoom);
       }
     },
     'uc_cast_vote': {
@@ -65,6 +72,12 @@ function createActionRegistry(engines) {
       gameType: 'avalon',
       handler: (ctx) => {
         ctx.safeCall(engines['avalon'].finishCurrentSpeech, ctx.room, ctx.playerToken, ctx.io, ctx.broadcastRoom);
+      }
+    },
+    'avalon_skip_speech': {
+      gameType: 'avalon',
+      handler: (ctx) => {
+        ctx.safeCall(engines['avalon'].skipToVote, ctx.room, ctx.playerToken, ctx.io, ctx.broadcastRoom);
       }
     },
     'avalon_team_vote': {
@@ -138,12 +151,7 @@ function createActionRegistry(engines) {
     'bc_submit_guess': {
       gameType: 'bulls-and-cows',
       handler: (ctx, payload) => {
-        const player = ctx.player;
-        if (!player) return;
-        // 500ms 频控防护，防止短时间连续暴力提交
-        const now = Date.now();
-        if (player.lastGuessAt && now - player.lastGuessAt < 500) return;
-        player.lastGuessAt = now;
+        // 频控在引擎内、格式校验之后执行，避免非法输入被静默吞掉
         ctx.safeCall(engines['bulls-and-cows'].submitGuess, ctx.room, ctx.playerToken, payload?.guess, ctx.io, ctx.broadcastRoom);
       }
     },
@@ -256,11 +264,15 @@ function attachGameDispatcher(socket, { getRoomContext, engines, io, broadcastRo
     const config = registry[actionName];
     if (!config) {
       console.warn(`[Dispatcher] 未知游戏动作请求: ${actionName}`);
+      rejectSocket(socket, 'UNKNOWN_ACTION', '操作无效，请刷新页面后重试', { action: actionName });
       return;
     }
 
     const { room, player, roomId, playerToken } = getRoomContext();
-    if (!room || !player) return;
+    if (!room || !player) {
+      rejectSocket(socket, 'NOT_IN_ROOM', '你已不在当前房间，请重新加入', { action: actionName });
+      return;
+    }
 
     // FSM 状态机动作互斥与防抖拦截（防高频并发击穿）
     if (!checkActionAllowed(room, playerToken, actionName)) {
@@ -269,6 +281,7 @@ function attachGameDispatcher(socket, { getRoomContext, engines, io, broadcastRo
 
     // 严密校验：房间当前游戏类型必须与动作匹配，防止跨游戏误触发
     if (config.gameType && room.gameType !== config.gameType) {
+      rejectSocket(socket, 'GAME_MISMATCH', '当前游戏已切换，请重试', { action: actionName });
       return;
     }
 
@@ -286,6 +299,7 @@ function attachGameDispatcher(socket, { getRoomContext, engines, io, broadcastRo
       }, payload);
     } catch (err) {
       console.error(`⚠️ [Dispatcher 异常] 动作 ${actionName} 执行失败:`, err);
+      rejectSocket(socket, 'ACTION_FAILED', '操作失败，请重试', { action: actionName });
     }
   }
 

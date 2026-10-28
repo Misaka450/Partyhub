@@ -1,4 +1,6 @@
 const { shuffle } = require('./shuffle');
+const { rejectPlayer } = require('../gameFeedback');
+const { awardScore, buildScoreboard } = require('../gameLifecycle');
 
 function generateDeck() {
   const deck = [];
@@ -63,6 +65,8 @@ function startGame(room, io, broadcastRoom) {
   room.hasDrawnThisTurn = false;
   room.drawnCardId = null;
   room.winner = null;
+  // 同牌值叠加默认开启；房主关闭时 +2/+4 直接罚下家并跳过
+  if (room.unoStackRules === undefined) room.unoStackRules = true;
 
   // 发牌数读取房间设置 unoHandSize（1~20 张），房主未配置则默认 7 张
   let handSize = Math.min(20, Math.max(1, Number.isFinite(room.unoHandSize) ? Math.round(room.unoHandSize) : 7));
@@ -120,7 +124,8 @@ function sendPrivateHands(room, io) {
   room.players.forEach(p => {
     io.to(p.id).emit('uno_hand', {
       hand: p.hand || [],
-      canCallUno: p.hand && p.hand.length === 2
+      canCallUno: p.hand && p.hand.length === 2 && !p.hasCalledUno,
+      hasCalledUno: !!p.hasCalledUno
     });
   });
 }
@@ -211,19 +216,35 @@ function isPlayable(card, topCard, currentColor, pendingDraw = 0) {
 }
 
 function playCard(room, playerToken, cardId, chosenColor, io, broadcastRoom) {
-  if (room.status !== 'UNO_PLAYING') return;
+  if (room.status !== 'UNO_PLAYING') {
+    rejectPlayer(io, room, playerToken, 'GAME_NOT_PLAYING', '本局已结束，请等待下一局', { action: 'uno_play_card' });
+    return;
+  }
   const current = room.players[room.currentTurnIndex];
-  if (!current || current.token !== playerToken) return;
+  if (!current || current.token !== playerToken) {
+    rejectPlayer(io, room, playerToken, 'NOT_YOUR_TURN', '还没轮到你出牌', { action: 'uno_play_card' });
+    return;
+  }
   // 防御：中途加入且未初始化手牌的玩家（审计 R2-07）
-  if (!current.hand) return;
+  if (!current.hand) {
+    rejectPlayer(io, room, playerToken, 'HAND_NOT_READY', '手牌尚未就绪，请稍后重试', { action: 'uno_play_card' });
+    return;
+  }
 
   const cardIdx = current.hand.findIndex(c => c.id === cardId);
-  if (cardIdx < 0) return;
+  if (cardIdx < 0) {
+    rejectPlayer(io, room, playerToken, 'CARD_NOT_FOUND', '这张牌已不在你手中', { action: 'uno_play_card' });
+    return;
+  }
 
   const card = current.hand[cardIdx];
   const topCard = room.discardPile[room.discardPile.length - 1];
 
   if (!isPlayable(card, topCard, room.currentColor, room.pendingDraw)) {
+    const message = room.pendingDraw > 0
+      ? `当前有 ${room.pendingDraw} 张罚牌，只能出同类型 +2/+4`
+      : '这张牌与当前颜色或数字不匹配';
+    rejectPlayer(io, room, playerToken, 'INVALID_CARD', message, { action: 'uno_play_card' });
     return;
   }
 
@@ -279,13 +300,25 @@ function handleCardEffect(room, card, io, broadcastRoom) {
   } else if (card.value === 'skip') {
     io.to(room.id).emit('system_message', '🚫 禁止牌发动！下一位玩家被跳过！');
     advanceTurn(room, 2);
-  } else if (card.value === 'draw2') {
-    room.pendingDraw += 2;
-    io.to(room.id).emit('system_message', `💥 +2 牌发动！累计罚抽 ${room.pendingDraw} 张！`);
-    advanceTurn(room, 1);
-  } else if (card.value === 'wild4') {
-    room.pendingDraw += 4;
-    io.to(room.id).emit('system_message', `💥 变色+4牌发动！颜色变为【${room.currentColor}】，累计罚抽 ${room.pendingDraw} 张！`);
+  } else if (card.value === 'draw2' || card.value === 'wild4') {
+    const drawCount = card.value === 'draw2' ? 2 : 4;
+    if (room.unoStackRules === false) {
+      // 禁止叠加：下一位直接吃满罚牌并跳过回合
+      advanceTurn(room, 1);
+      const victim = room.players[room.currentTurnIndex];
+      if (victim) {
+        drawCardsForPlayer(room, victim, drawCount);
+        io.to(room.id).emit('system_message', `💥 +${drawCount} 牌发动（本局禁止叠加）！【${victim.name}】罚抽 ${drawCount} 张并跳过回合！`);
+        advanceTurn(room, 1);
+      }
+      broadcastRoom(room);
+      sendPrivateHands(room, io);
+      startTurnTimer(room, io, broadcastRoom);
+      return;
+    }
+    room.pendingDraw += drawCount;
+    const colorNote = card.value === 'wild4' ? `颜色变为【${room.currentColor}】，` : '';
+    io.to(room.id).emit('system_message', `💥 +${drawCount} 牌发动！${colorNote}累计罚抽 ${room.pendingDraw} 张！`);
     advanceTurn(room, 1);
   } else if (card.value === 'wild') {
     io.to(room.id).emit('system_message', `🌈 变色牌发动！指定颜色为【${room.currentColor}】！`);
@@ -335,10 +368,19 @@ function drawCardsForPlayer(room, player, count) {
 }
 
 function drawCardAction(room, playerToken, io, broadcastRoom) {
-  if (room.status !== 'UNO_PLAYING') return;
+  if (room.status !== 'UNO_PLAYING') {
+    rejectPlayer(io, room, playerToken, 'GAME_NOT_PLAYING', '本局已结束，请等待下一局', { action: 'uno_draw_card' });
+    return;
+  }
   const current = room.players[room.currentTurnIndex];
-  if (!current || current.token !== playerToken) return;
-  if (room.hasDrawnThisTurn) return;
+  if (!current || current.token !== playerToken) {
+    rejectPlayer(io, room, playerToken, 'NOT_YOUR_TURN', '还没轮到你摸牌', { action: 'uno_draw_card' });
+    return;
+  }
+  if (room.hasDrawnThisTurn) {
+    rejectPlayer(io, room, playerToken, 'ALREADY_DRAWN', '本回合已经摸过牌了', { action: 'uno_draw_card' });
+    return;
+  }
 
   clearInterval(room.timer);
 
@@ -372,12 +414,24 @@ function drawCardAction(room, playerToken, io, broadcastRoom) {
 }
 
 function passTurnAction(room, playerToken, io, broadcastRoom) {
-  if (room.status !== 'UNO_PLAYING') return;
+  if (room.status !== 'UNO_PLAYING') {
+    rejectPlayer(io, room, playerToken, 'GAME_NOT_PLAYING', '本局已结束，请等待下一局', { action: 'uno_pass_turn' });
+    return;
+  }
   const current = room.players[room.currentTurnIndex];
-  if (!current || current.token !== playerToken) return;
-  if (!room.hasDrawnThisTurn) return; // 必须先摸牌才能过牌
+  if (!current || current.token !== playerToken) {
+    rejectPlayer(io, room, playerToken, 'NOT_YOUR_TURN', '还没轮到你操作', { action: 'uno_pass_turn' });
+    return;
+  }
+  if (!room.hasDrawnThisTurn) {
+    rejectPlayer(io, room, playerToken, 'MUST_DRAW_FIRST', '请先摸一张牌再选择过牌', { action: 'uno_pass_turn' });
+    return;
+  }
   // 场上有未结算罚牌时不允许直接过牌，必须先吃满罚牌（见 drawCardAction）
-  if (room.pendingDraw > 0) return;
+  if (room.pendingDraw > 0) {
+    rejectPlayer(io, room, playerToken, 'MUST_TAKE_PENALTY', `请先吃下 ${room.pendingDraw} 张罚牌`, { action: 'uno_pass_turn' });
+    return;
+  }
 
   clearInterval(room.timer);
   advanceTurn(room, 1);
@@ -410,35 +464,58 @@ function autoPlayOrPass(room, playerToken, io, broadcastRoom) {
 
 function callUno(room, playerToken, io) {
   // 状态校验：大厅阶段手牌未初始化，直接访问会 TypeError（审计 R2-27）
-  if (room.status !== 'UNO_PLAYING') return;
+  if (room.status !== 'UNO_PLAYING') {
+    rejectPlayer(io, room, playerToken, 'GAME_NOT_PLAYING', '本局已结束，请等待下一局', { action: 'uno_call_uno' });
+    return;
+  }
   const player = room.players.find(p => p.token === playerToken);
   if (!player || !player.hand) return;
 
-  // 仅当手牌恰好剩 2 张时喊 UNO 才有效（出掉 1 张即剩最后 1 张）
-  if (player.hand.length === 2) {
-    player.hasCalledUno = true;
-    io.to(room.id).emit('uno_called', {
-      playerToken: player.token,
-      playerName: player.name,
-      avatar: player.avatar
-    });
-    io.to(room.id).emit('system_message', `🔥 【${player.name}】大喊了【UNO！】手牌即将打完！`);
+  if (player.hasCalledUno) {
+    rejectPlayer(io, room, playerToken, 'UNO_ALREADY_CALLED', '你已经喊过 UNO 了', { action: 'uno_call_uno' });
+    return;
   }
+  // 仅当手牌恰好剩 2 张时喊 UNO 才有效（出掉 1 张即剩最后 1 张）
+  if (player.hand.length !== 2) {
+    rejectPlayer(io, room, playerToken, 'CANNOT_CALL_UNO', '只能在剩 2 张牌时喊 UNO', { action: 'uno_call_uno' });
+    return;
+  }
+
+  player.hasCalledUno = true;
+  io.to(room.id).emit('uno_called', {
+    playerToken: player.token,
+    playerName: player.name,
+    avatar: player.avatar
+  });
+  io.to(room.id).emit('system_message', `🔥 【${player.name}】大喊了【UNO！】手牌即将打完！`);
+  sendPrivateHands(room, io);
 }
 
 function catchUno(room, catcherToken, targetToken, io, broadcastRoom) {
   // 状态与存在性校验：catcher 可能是伪造 token / 已退出玩家，LOBBY 阶段也无罚牌语义（审计 R2-26）
-  if (room.status !== 'UNO_PLAYING') return;
+  if (room.status !== 'UNO_PLAYING') {
+    rejectPlayer(io, room, catcherToken, 'GAME_NOT_PLAYING', '本局已结束，请等待下一局', { action: 'uno_catch_uno' });
+    return;
+  }
   const catcher = room.players.find(p => p.token === catcherToken);
   const target = room.players.find(p => p.token === targetToken);
   if (!catcher || !target || !target.hand) return;
+  if (catcher.token === target.token) {
+    rejectPlayer(io, room, catcherToken, 'CANNOT_CATCH_SELF', '不能抓自己', { action: 'uno_catch_uno' });
+    return;
+  }
 
   if (target.hand.length === 1 && !target.hasCalledUno) {
     drawCardsForPlayer(room, target, 2);
     io.to(room.id).emit('system_message', `🚨 【${catcher.name}】抓住了没喊 UNO 的【${target.name}】！【${target.name}】被罚摸 2 张牌！`);
+    io.to(catcher.id).emit('action_accepted', { action: 'uno_catch_uno', targetToken: target.token, targetName: target.name });
     broadcastRoom(room);
     sendPrivateHands(room, io);
+    return;
   }
+
+  const reason = target.hasCalledUno ? '对方已经喊过 UNO，抓取无效' : '对方当前不是 1 张牌，不能抓 UNO';
+  rejectPlayer(io, room, catcherToken, 'NO_UNO_PENALTY', reason, { action: 'uno_catch_uno' });
 }
 
 function endUnoGame(room, winner, io, broadcastRoom) {
@@ -455,7 +532,8 @@ function endUnoGame(room, winner, io, broadcastRoom) {
       });
     }
   });
-  winner.score += Math.max(100, earnedScore);
+  const winPoints = Math.max(100, earnedScore);
+  awardScore(room, winner, winPoints, '胜局奖励（对手剩余牌分）', 0);
 
   const standings = [...room.players].sort((a, b) => (a.hand ? a.hand.length : 0) - (b.hand ? b.hand.length : 0));
 
@@ -469,14 +547,21 @@ function endUnoGame(room, winner, io, broadcastRoom) {
       avatar: p.avatar,
       remainingCards: p.hand ? p.hand.length : 0,
       score: p.score
-    }))
+    })),
+    scoreboard: buildScoreboard(room),
+    rules: [
+      '胜者获得对手剩余手牌总分，最低 +100',
+      '剩 2 张时先点【喊 UNO】，再出到 1 张；漏喊被抓住罚 2 张',
+      '+2/+4 仅同牌值可叠加；房主可关闭叠加',
+      '被罚抽时无法出牌，只能摸牌吃满罚牌并跳过回合'
+    ]
   });
 
   broadcastRoom(room);
 }
 
 function getPublicState(room) {
-  const current = room.players[room.currentTurnIndex];
+  const current = room.status === 'GAME_OVER' ? null : room.players[room.currentTurnIndex];
   const topCard = room.discardPile && room.discardPile.length > 0 ? room.discardPile[room.discardPile.length - 1] : null;
 
   return {

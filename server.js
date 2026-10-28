@@ -24,6 +24,8 @@ const simonMemoryEngine = require('./games/simonMemory');
 const numberGuessEngine = require('./games/numberGuess');
 const { attachGameDispatcher } = require('./gameDispatcher'); // 引入游戏事件统一调度分发器（维度一架构解耦）
 const { computeDelta, createPlayerView, initFsmMetadata } = require('./fsmEngine'); // FSM 有限状态机与增量分发引擎
+const { resetMatchScores, finalizeEndedRoom } = require('./gameLifecycle');
+const { buildStroke, detectTextLikeStrokes } = require('./drawTextGuard');
 
 const app = express();
 
@@ -91,6 +93,14 @@ function getRoomAndPlayer(roomId, playerToken) {
 function clamp01(v) {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0;
+}
+
+function getDrawGuard(room) {
+  if (!room.drawGuard || typeof room.drawGuard !== 'object') {
+    room.drawGuard = { strokes: [], current: null, warnedAt: 0 };
+  }
+  if (!Array.isArray(room.drawGuard.strokes)) room.drawGuard.strokes = [];
+  return room.drawGuard;
 }
 
 /**
@@ -277,6 +287,7 @@ function buildRoomState(room) {
 }
 
 function broadcastRoom(room) {
+  finalizeEndedRoom(room);
   const fullState = buildRoomState(room);
 
   // FSM 状态机增量广播：计算最小 Delta 补丁
@@ -304,8 +315,8 @@ function resetToLobby(room) {
   room.players.forEach(p => {
     p.isReady = false;
     p.alive = true;
-    p.score = 0;
   });
+  resetMatchScores(room);
   const engine = GAME_ENGINES[room.gameType] || drawGuessEngine;
   safeEngineCall(engine.initRoomState, room);
   broadcastRoom(room);
@@ -607,6 +618,13 @@ io.on('connection', (socket) => {
     // 改为单播回发当前客户端，绝不广播全房，并通过 FSM playerView 进行私密脱敏：
     // N 个客户端各自心跳若各触发一次全房广播，会放大成 N² 个状态包（审计 H2）
     socket.emit('room_state', createPlayerView(buildRoomState(room), currentPlayerToken));
+    // 你画我猜谜底仅私发给当前画师；重连/唤醒时补发，避免画师刷新后看不到题目
+    if (room.gameType === 'draw-guess' && room.status === 'DRAWING') {
+      const drawer = room.players[room.currentDrawerIndex];
+      if (drawer && drawer.token === currentPlayerToken) {
+        socket.emit('draw_word', { word: room.currentWord, category: room.currentCategory });
+      }
+    }
   });
 
 // 房主切换游戏类型
@@ -690,6 +708,11 @@ io.on('connection', (socket) => {
     // 只合并白名单字段，并对数值/类型做校验，防止客户端任意覆写 room 属性
     for (const [key, expectedType] of Object.entries(ALLOWED_SETTINGS)) {
       if (settings[key] === undefined) continue;
+      // 盲压挑战的“随机 3~10 秒”以 null 下发，不能走 Number(null)=0 的数值通道
+      if (key === 'fixedTargetSeconds' && (settings[key] === null || settings[key] === 'random')) {
+        room.fixedTargetSeconds = null;
+        continue;
+      }
       if (expectedType === 'number') {
         const num = Number(settings[key]);
         if (!Number.isFinite(num)) continue;
@@ -701,6 +724,11 @@ io.on('connection', (socket) => {
       } else if (expectedType === 'string' && typeof settings[key] === 'string') {
         room[key] = settings[key].slice(0, 50);
       }
+    }
+    // 大厅内改设置后立即重算引擎派生值（如几A几B的 maxTime），否则要等下次重新初始化才生效
+    if (room.status === 'LOBBY') {
+      const engine = GAME_ENGINES[room.gameType];
+      if (engine) safeEngineCall(engine.initRoomState, room);
     }
     broadcastRoom(room);
   });
@@ -723,7 +751,10 @@ io.on('connection', (socket) => {
     const player = room.players.find(p => p.token === currentPlayerToken);
     if (!player || !player.isHost || (room.status !== 'LOBBY' && room.status !== 'GAME_OVER')) return;
 
-    // 若从上一局结算状态 (GAME_OVER) 触发再来一局，彻底重置旧状态、旧得分与各引擎上下文
+    // 每局从 0 开始：无论从大厅开局还是结算页再来一局，都清空上一局得分
+    resetMatchScores(room);
+
+    // 若从上一局结算状态 (GAME_OVER) 触发再来一局，彻底重置旧状态与各引擎上下文
     if (room.status === 'GAME_OVER') {
       clearInterval(room.timer);
       room.timer = null;
@@ -733,7 +764,6 @@ io.on('connection', (socket) => {
       room.players.forEach(p => {
         p.isReady = false;
         p.alive = true;
-        p.score = 0;
       });
       const engine = GAME_ENGINES[room.gameType] || drawGuessEngine;
       safeEngineCall(engine.initRoomState, room);
@@ -798,6 +828,17 @@ io.on('connection', (socket) => {
       }
     } else if (room.gameType === 'word-bomb' && room.status === 'BOMB_TICKING') {
       safeEngineCall(wordBombEngine.submitWord, room, player.token, trimmed, io, broadcastRoom);
+      return;
+    } else if (room.gameType === 'undercover' && (room.status === 'UC_SPEAKING' || room.status === 'UC_VOTING')) {
+      // 卧底讨论只发给本局参战玩家，防止出局者/旁观者通过公屏获取暗词信息
+      const audience = room.players.filter(p => p.role && p.alive !== false);
+      if (!audience.some(p => p.token === player.token)) audience.push(player);
+      audience.forEach(p => io.to(p.id).emit('chat_message', {
+        type: 'undercover',
+        avatar: player.avatar,
+        sender: player.name,
+        text: trimmed
+      }));
       return;
     }
 
@@ -918,6 +959,44 @@ io.on('connection', (socket) => {
       return;
     }
 
+    const guard = getDrawGuard(room);
+    if (clean.type === 'start') {
+      // 橡皮擦（白色）不计入文字笔迹统计，避免擦除动作误触发
+      guard.skipStroke = String(clean.color).toLowerCase() === '#ffffff';
+      guard.current = guard.skipStroke ? null : { points: [{ x: clean.x, y: clean.y }], at: Date.now() };
+    } else if (clean.type === 'line') {
+      if (!guard.skipStroke) {
+        if (!guard.current) guard.current = { points: [{ x: clean.x1, y: clean.y1 }], at: Date.now() };
+        guard.current.points.push({ x: clean.x2, y: clean.y2 });
+      }
+    } else if (clean.type === 'end') {
+      if (guard.skipStroke) {
+        guard.skipStroke = false;
+        guard.current = null;
+      } else if (guard.current) {
+        const stroke = buildStroke(guard.current.points, Date.now());
+        guard.current = null;
+        if (stroke) {
+          guard.strokes.push(stroke);
+          if (guard.strokes.length > 24) guard.strokes.splice(0, guard.strokes.length - 24);
+          const verdict = detectTextLikeStrokes(guard.strokes);
+          if (verdict.level === 'warning' && Date.now() - guard.warnedAt > 5000) {
+            guard.warnedAt = Date.now();
+            socket.emit('draw_text_warning', { message: '检测到疑似文字笔迹，请改用图形表达；继续书写将清空画板。' });
+          } else if (verdict.level === 'block') {
+            // 文字笔迹拦截：清空画布并撤销本轮已画的文字笔画
+            room.drawHistory = [];
+            guard.strokes = [];
+            guard.current = null;
+            guard.warnedAt = Date.now();
+            io.to(room.id).emit('clear_canvas');
+            socket.emit('draw_text_blocked', { message: '检测到文字书写，画板已清空。请用图形表达答案。' });
+            return;
+          }
+        }
+      }
+    }
+
     if (!room.drawHistory) room.drawHistory = [];
     room.drawHistory.push(clean);
     // 限定画布历史条数，防止恶意画师无限绘制撑爆服务端内存
@@ -934,6 +1013,7 @@ io.on('connection', (socket) => {
     if (!currentDrawer || currentDrawer.token !== currentPlayerToken) return;
 
     room.drawHistory = [];
+    room.drawGuard = { strokes: [], current: null, warnedAt: 0 };
     io.to(room.id).emit('clear_canvas');
   });
 
@@ -950,6 +1030,7 @@ io.on('connection', (socket) => {
           break;
         }
       }
+      room.drawGuard = { strokes: [], current: null, warnedAt: 0 };
       io.to(room.id).emit('redraw_canvas', room.drawHistory);
     }
   });

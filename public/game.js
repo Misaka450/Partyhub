@@ -573,6 +573,8 @@ function showGameOverModal({
   title = '游戏结束',
   desc = '',
   podium = [],
+  standings = [],
+  rules = [],
   extraHtml = '',
   sound = 'fanfare',
   confetti = true
@@ -588,9 +590,13 @@ function showGameOverModal({
     html += extraHtml;
   }
 
-  if (podium && podium.length > 0) {
+  const effectivePodium = (Array.isArray(podium) && podium.length > 0)
+    ? podium
+    : (Array.isArray(standings) ? standings.slice(0, 3) : []);
+
+  if (effectivePodium.length > 0) {
     html += '<div class="podium-list">';
-    podium.forEach((p, idx) => {
+    effectivePodium.forEach((p, idx) => {
       const rankIcons = ['🥇', '🥈', '🥉'];
       const rankBadge = rankIcons[idx] || `${idx + 1}`;
       const isTop1 = idx === 0;
@@ -602,11 +608,52 @@ function showGameOverModal({
             <span class="podium-name">${escapeHtml(p.name)}</span>
             ${p.detail ? `<span class="podium-detail">${escapeHtml(p.detail)}</span>` : ''}
           </div>
-          <div class="podium-score">${p.score !== undefined ? `${p.score} 分` : ''}</div>
+          <div class="podium-score">${p.score !== undefined ? `${escapeHtml(String(p.score))} 分` : ''}</div>
         </div>
       `;
     });
     html += '</div>';
+  }
+
+  if (Array.isArray(standings) && standings.length > 0) {
+    html += '<div class="score-detail-panel"><div class="score-detail-title">📊 计分明细</div>';
+    standings.forEach((p, idx) => {
+      const rank = Number.isFinite(Number(p.rank)) ? Number(p.rank) : idx + 1;
+      const score = Number.isFinite(Number(p.score)) ? Number(p.score) : 0;
+      const breakdown = Array.isArray(p.breakdown) ? p.breakdown.filter(item => Number(item.delta) !== 0) : [];
+      html += `
+        <details class="score-detail-row" ${idx === 0 ? 'open' : ''}>
+          <summary>
+            <span>#${rank} ${escapeHtml(p.avatar || '🐱')} ${escapeHtml(p.name)}</span>
+            <b>${score} 分</b>
+          </summary>
+          <div class="score-detail-body">
+      `;
+      if (breakdown.length === 0) {
+        html += '<div class="score-detail-line"><span>本局无得分</span><span>0</span></div>';
+      } else {
+        breakdown.forEach(item => {
+          const delta = Number(item.delta) || 0;
+          const count = Number(item.count) > 1 ? ` ×${Number(item.count)}` : '';
+          html += `
+            <div class="score-detail-line">
+              <span>${escapeHtml(String(item.reason || '得分'))}${count}</span>
+              <span class="${delta >= 0 ? 'positive' : 'negative'}">${delta >= 0 ? '+' : ''}${delta}</span>
+            </div>
+          `;
+        });
+      }
+      html += '</div></details>';
+    });
+    html += '</div>';
+  }
+
+  if (Array.isArray(rules) && rules.length > 0) {
+    html += '<div class="score-rules"><div class="score-detail-title">📐 计分规则</div><ul>';
+    rules.forEach(rule => {
+      html += `<li>${escapeHtml(String(rule))}</li>`;
+    });
+    html += '</ul></div>';
   }
 
   if (gameoverBody) gameoverBody.innerHTML = html;
@@ -1554,7 +1601,23 @@ function resetAllGameStages() {
     stageStroopTrap, stageShadowMatch,
     stageSimonMemory, stageNumberGuess
   ];
-  allStages.forEach(s => s && s.classList.add('hidden'));
+  allStages.forEach(s => {
+    if (!s) return;
+    s.classList.add('hidden');
+    s.style.pointerEvents = '';
+  });
+}
+
+// 结算/离场统一拆除：停止各游戏自己的 RAF、干扰定时器与按压状态
+function teardownGameStage(gameType) {
+  const plugin = window.PartyGames && window.PartyGames[gameType];
+  if (plugin && typeof plugin.onGameOver === 'function') {
+    try {
+      plugin.onGameOver();
+    } catch (err) {
+      console.error('[Game] onGameOver 清理失败:', err);
+    }
+  }
 }
 
 function updateGameStageView(gameType) {
@@ -1981,6 +2044,7 @@ function handleRoomState(state) {
       }
     }
     resetAllGameStages();
+    teardownGameStage(currentGameType);
   } else {
     document.querySelector('.sub-status-bar')?.classList.remove('hidden');
     // 大厅提示条清理（QA-M1）：非大厅状态下，若提示条里仍是大厅引导文案，说明当前游戏
@@ -2023,7 +2087,11 @@ function handleRoomState(state) {
     }
     if (isHost) btnHeaderLobby?.classList.remove('hidden');
     else btnHeaderLobby?.classList.add('hidden');
-    allStages.forEach(s => s && s.classList.add('hidden'));
+    allStages.forEach(s => {
+      if (!s) return;
+      s.classList.add('hidden');
+      if (state.status !== 'GAME_OVER') s.style.pointerEvents = '';
+    });
     const stageMap = {
       'draw-guess': stageDrawGuess,
       'undercover': stageUndercover,
@@ -2042,7 +2110,17 @@ function handleRoomState(state) {
       'simon-memory': stageSimonMemory,
       'number-guess': stageNumberGuess
     };
-    if (stageMap[currentGameType]) stageMap[currentGameType].classList.remove('hidden');
+    const activeStage = stageMap[currentGameType];
+    if (activeStage) {
+      activeStage.classList.remove('hidden');
+      // 结算后禁用底层舞台交互，避免误点到“出牌/传弹”等已失效按钮
+      if (state.status === 'GAME_OVER') {
+        activeStage.style.pointerEvents = 'none';
+        timerBox?.classList.add('hidden');
+        displayRoundTag?.classList.add('hidden');
+        teardownGameStage(currentGameType);
+      }
+    }
   }
 
   // 渲染侧边栏玩家列表
@@ -2063,6 +2141,15 @@ function handleRoomState(state) {
   else if (currentGameType === 'word-bomb') renderWordBombState(state);
   else if (currentGameType === 'perfect-slice' && typeof renderPerfectSliceState === 'function') renderPerfectSliceState(state);
   else if (currentGameType === 'hold-five' && typeof renderHoldFiveState === 'function') renderHoldFiveState(state);
+
+  // 结算态最终兜底：部分游戏的 renderState 会把计时器重新显示，这里统一压回隐藏态
+  if (state.status === 'GAME_OVER') {
+    timerBox?.classList.add('hidden');
+    displayRoundTag?.classList.add('hidden');
+    allStages.forEach(s => {
+      if (s && !s.classList.contains('hidden')) s.style.pointerEvents = 'none';
+    });
+  }
 
   // UI 审计 P3：提示条内容为空时（如 UNO、阿瓦隆等无提示玩法）整条隐藏，
   // 避免对局顶部长期悬留一条空白占位条。放在各游戏渲染之后执行，
@@ -2284,7 +2371,16 @@ socket.on('system_message', (text) => {
   }
 });
 
+// 全站统一拒绝回执：任何“没生效”的操作都要让玩家看到原因
+socket.on('action_rejected', (data) => {
+  if (!data) return;
+  const message = typeof data.message === 'string' && data.message ? data.message : '操作无效，请重试';
+  showToast(message, '⚠️');
+  window.dispatchEvent(new CustomEvent('partyhub:action-rejected', { detail: data }));
+});
+
 socket.on('timer_tick', (data) => {
+  if (currentRoomState && currentRoomState.status === 'GAME_OVER') return;
   const t = data.timeLeft !== undefined ? data.timeLeft : 0;
   if (displayTime) displayTime.textContent = t;
   if (modalTimer) modalTimer.textContent = t;

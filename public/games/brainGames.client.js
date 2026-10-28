@@ -222,15 +222,18 @@ socket.on('number_round_result', (data) => {
     <div style="font-size:0.75rem;color:#f59e0b;margin-bottom:8px">🎯 偏差对决：估值最接近真实答案者荣登榜首！</div>
     <div style="display:grid;gap:6px;text-align:left">
   `;
-  data.rankings.forEach((p, idx) => {
+  data.rankings.forEach(p => {
     const isBust = p.isBust;
+    const gainParts = [];
+    if (p.rankGain) gainParts.push(`第${p.rank}名 +${p.rankGain}`);
+    if (p.bullseyeBonus) gainParts.push(`正中 +${p.bullseyeBonus}`);
     const badge = isBust
       ? '<span style="color:#ef4444;font-weight:bold">💥 未填有效数值 (+0分)</span>'
-      : `<span style="color:var(--success);font-weight:bold">${p.diff === 0 ? '🎯 精准绝杀 ' : ''}+${p.scoreGain}分</span>`;
+      : `<span style="color:var(--success);font-weight:bold">${p.diff === 0 ? '🎯 ' : ''}${gainParts.join(' · ') || '+' + p.scoreGain} = +${p.scoreGain}分</span>`;
 
     rankHtml += `
       <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:${isBust ? 'rgba(239,68,68,0.06)' : 'rgba(255,255,255,0.04)'};border:1px solid ${isBust ? 'rgba(239,68,68,0.2)' : 'var(--border)'};border-radius:6px;font-size:0.82rem">
-        <span>${idx === 0 && !isBust ? '👑 ' : ''}${escapeHtml(p.avatar)} <b>${escapeHtml(p.name)}</b> (猜: ${p.guess ?? '未答'})</span>
+        <span>${p.rank === 1 && !isBust ? '👑 ' : ''}${escapeHtml(p.avatar)} <b>${escapeHtml(p.name)}</b> (猜: ${p.guess ?? '未答'})</span>
         <span>${badge}</span>
       </div>
     `;
@@ -261,7 +264,9 @@ socket.on('number_game_over', (data) => {
   showGameOverModal({
     title: '🔢 盲猜估数 决出胜者！',
     desc: '直觉敏锐，最贴近真相的数据预言家！',
-    podium: data.podium || data.scores || []
+    podium: data.podium || data.scores || [],
+    standings: data.standings || [],
+    rules: data.rules || []
   });
 });
 

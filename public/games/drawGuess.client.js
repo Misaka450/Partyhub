@@ -22,6 +22,8 @@
   const remoteStrokeQueue = [];
   let remoteStrokeRafId = null;
   let canvasResizeListenerBound = false;
+  let myDrawWord = '';
+  let myDrawCategory = '';
 
   // DOM 缓存
   let canvasContainer = null;
@@ -276,9 +278,25 @@
       });
     });
 
+    socket.on('draw_word', (data) => {
+      ensureDom();
+      if (!data) return;
+      myDrawWord = data.word || '';
+      myDrawCategory = data.category || '';
+      if (drawWordBadge && myDrawWord) {
+        drawWordBadge.textContent = myDrawWord;
+        drawWordBadge.classList.remove('hidden');
+      }
+      if (wordHintBox && myDrawWord) {
+        wordHintBox.textContent = `题目：${myDrawWord} (分类: ${myDrawCategory || '常用'})`;
+      }
+    });
+
     socket.on('select_word_options', (data) => {
       ensureDom();
       if (!wordOptionsContainer || !wordModal) return;
+      myDrawWord = '';
+      myDrawCategory = '';
       wordOptionsContainer.innerHTML = '';
       const esc = window.escapeHtml || (s => s);
       data.options.forEach(word => {
@@ -297,10 +315,23 @@
       wordModal.classList.add('active');
     });
 
-    socket.on('your_turn_to_draw', () => {
+    socket.on('your_turn_to_draw', (data) => {
       ensureDom();
+      if (data && data.word) {
+        myDrawWord = data.word;
+        myDrawCategory = data.category || '';
+      }
       if (wordModal) wordModal.classList.remove('active');
       if (window.playSound) window.playSound('fanfare');
+    });
+
+    socket.on('draw_text_warning', (data) => {
+      if (window.showToast) window.showToast(data?.message || '检测到疑似文字笔迹，请改用图形表达', '⚠️');
+    });
+
+    socket.on('draw_text_blocked', (data) => {
+      isDrawing = false;
+      if (window.showToast) window.showToast(data?.message || '检测到文字书写，画板已清空', '🚫');
     });
 
     // UI 审计 P3 修复：猜错时输入框抖动+红边反馈（事件由服务端私发给猜错者本人）
@@ -325,7 +356,9 @@
         window.showGameOverModal({
           title: '🎨 你画我猜 最终排名',
           desc: '灵魂画手与猜词达人榜单',
-          podium: data.podium || []
+          podium: data.podium || [],
+          standings: data.standings || [],
+          rules: data.rules || []
         });
       }
     });
@@ -334,6 +367,16 @@
   window.PartyGames['draw-guess'] = {
     init(socket) {
       bindEvents(socket || window.socket);
+    },
+
+    onGameOver() {
+      if (remoteStrokeRafId) {
+        cancelAnimationFrame(remoteStrokeRafId);
+        remoteStrokeRafId = null;
+      }
+      remoteStrokeQueue.length = 0;
+      const wordModal = document.getElementById('word-modal');
+      if (wordModal) wordModal.classList.remove('active');
     },
     renderState(state) {
       ensureDom();
@@ -362,13 +405,14 @@
           if (drawStatusText) drawStatusText.textContent = '轮到你作画！题目：';
           // QA-L2：题目未就绪（状态切换的短暂窗口）时显示中性等待提示，
           // 不能把选词按钮的占位文案“选中词”当成真实题目展示
+          const drawWord = myDrawWord || state.currentWord || '';
           if (drawWordBadge) {
-            drawWordBadge.textContent = state.currentWord || '题目准备中…';
+            drawWordBadge.textContent = drawWord || '题目准备中…';
             drawWordBadge.classList.remove('hidden');
           }
           if (wordHintBox) {
-            wordHintBox.textContent = state.currentWord
-              ? `题目：${state.currentWord} (分类: ${state.wordCategory || '常用'})`
+            wordHintBox.textContent = drawWord
+              ? `题目：${drawWord} (分类: ${myDrawCategory || state.wordCategory || '常用'})`
               : '题目准备中，请稍候…';
           }
         } else {

@@ -582,7 +582,7 @@
     c.restore();
   }
 
-  function startSliceSplitAnimation(p1, p2, ratio1 = 50, ratio2 = 50) {
+  function startSliceSplitAnimation(p1, p2) {
     if (!currentSliceShape || !currentSliceShape.points) return;
     const { poly1, poly2 } = robustSlicePolygon(currentSliceShape.points, p1, p2);
     if (!poly1 || !poly2 || poly1.length < 3 || poly2.length < 3) return;
@@ -604,8 +604,9 @@
       poly2,
       nx,
       ny,
-      ratio1: Math.min(ratio1, ratio2),
-      ratio2: Math.max(ratio1, ratio2),
+      // 真实比例以服务端 slice_cut_result 为准，动画阶段不显示虚假的 50:50
+      ratio1: 0,
+      ratio2: 0,
       offsetProgress: 0
     };
 
@@ -679,7 +680,7 @@
             });
           }
           if (window.playSound) window.playSound('card');
-          startSliceSplitAnimation(sliceStartPos, sliceCurrentPos, 50, 50);
+          startSliceSplitAnimation(sliceStartPos, sliceCurrentPos);
         }
       }
     });
@@ -719,7 +720,7 @@
             });
           }
           if (window.playSound) window.playSound('card');
-          startSliceSplitAnimation(sliceStartPos, sliceCurrentPos, 50, 50);
+          startSliceSplitAnimation(sliceStartPos, sliceCurrentPos);
         }
       }
     });
@@ -746,8 +747,9 @@
       const targetRatio = data.targetRatio || 50.0;
       const ratioPrompt = targetRatio === 50.0 ? '50:50 二等分' : `${targetRatio}:${(100 - targetRatio).toFixed(1)} 悬赏`;
       const obsPrompt = data.shape?.obstacles?.length ? ' · ⚠️避开🌶️' : '';
-      if (wordHintBox) wordHintBox.textContent = `将【${data.shape.name}】切出【${ratioPrompt}】${obsPrompt}！剩余 ${data.timeLeft}s`;
-      if (sliceCutPrompt) sliceCutPrompt.textContent = `划一刀切出 ${ratioPrompt}${obsPrompt}`;
+      const tolerance = Number(data.tolerance) || 2;
+      if (wordHintBox) wordHintBox.textContent = `将【${data.shape.name}】切出【${ratioPrompt}】${obsPrompt} · 误差 ≤ ±${tolerance}% 得精度奖 · 剩余 ${data.timeLeft}s`;
+      if (sliceCutPrompt) sliceCutPrompt.textContent = `划一刀切出 ${ratioPrompt}${obsPrompt}（±${tolerance}% 精度奖）`;
 
       const { w, h } = initSliceCanvasResolution();
       drawSliceShape(sliceCtx, currentSliceShape, w, h);
@@ -759,38 +761,44 @@
       if (window.playSound) window.playSound('tick');
       if (sliceRatioText) sliceRatioText.textContent = `${data.ratio1}% : ${data.ratio2}%`;
       if (sliceDiffText) {
+        const target = data.targetRatio || 50;
+        const tolerance = Number(data.tolerance) || 2;
+        const baseScore = Number(data.baseScore) || 0;
+        const accuracyBonus = Number(data.accuracyBonus) || 0;
+        const earnedScore = Number(data.earnedScore) || 0;
+        const scoreText = `本刀 +${earnedScore} 分（基础 ${baseScore} + 精度 ${accuracyBonus}${data.hitObstacle ? ' - 辣椒 50' : ''}）`;
+
         if (data.hitObstacle) {
-          sliceDiffText.textContent = `💥 切中辣椒 (-50) · 误差 ±${data.diff}%`;
+          sliceDiffText.textContent = `💥 切中辣椒 -50 · 误差 ±${data.diff}% · ${scoreText}`;
           sliceDiffText.style.background = 'rgba(239, 68, 68, 0.25)';
           sliceDiffText.style.borderColor = '#ef4444';
           sliceDiffText.style.color = '#f87171';
+        } else if (data.diff <= tolerance) {
+          sliceDiffText.textContent = `✨ 完美神刀手！误差 ±${data.diff}% · ${scoreText}`;
+          sliceDiffText.style.background = 'linear-gradient(135deg, rgba(245, 158, 11, 0.3) 0%, rgba(217, 119, 6, 0.45) 100%)';
+          sliceDiffText.style.borderColor = '#F59E0B';
+          sliceDiffText.style.color = '#FDE68A';
+          if (sliceResultBadge) sliceResultBadge.classList.add('perfect-gold-flash');
+          if (window.playSound) window.playSound('fanfare');
+          if (window.launchConfetti) window.launchConfetti();
+        } else if (data.diff <= tolerance * 2) {
+          if (sliceResultBadge) sliceResultBadge.classList.remove('perfect-gold-flash');
+          sliceDiffText.textContent = `目标 ${target}% · 误差 ±${data.diff}% · ${scoreText}`;
+          sliceDiffText.style.background = 'rgba(16, 185, 129, 0.2)';
+          sliceDiffText.style.borderColor = '#10b981';
+          sliceDiffText.style.color = '#34d399';
+        } else if (data.diff <= tolerance * 3) {
+          if (sliceResultBadge) sliceResultBadge.classList.remove('perfect-gold-flash');
+          sliceDiffText.textContent = `目标 ${target}% · 误差 ±${data.diff}% · ${scoreText}`;
+          sliceDiffText.style.background = 'rgba(56, 189, 248, 0.2)';
+          sliceDiffText.style.borderColor = '#38bdf8';
+          sliceDiffText.style.color = '#38bdf8';
         } else {
-          const target = data.targetRatio || 50;
-          if (data.diff < 0.8) {
-            sliceDiffText.textContent = `✨ 完美神刀手！误差仅 ±${data.diff}%`;
-            sliceDiffText.style.background = 'linear-gradient(135deg, rgba(245, 158, 11, 0.3) 0%, rgba(217, 119, 6, 0.45) 100%)';
-            sliceDiffText.style.borderColor = '#F59E0B';
-            sliceDiffText.style.color = '#FDE68A';
-            if (sliceResultBadge) sliceResultBadge.classList.add('perfect-gold-flash');
-            if (window.playSound) window.playSound('fanfare');
-            if (window.launchConfetti) window.launchConfetti();
-          } else if (data.diff < 1.0) {
-            if (sliceResultBadge) sliceResultBadge.classList.remove('perfect-gold-flash');
-            sliceDiffText.textContent = `目标 ${target}% · 误差 ±${data.diff}%`;
-            sliceDiffText.style.background = 'rgba(16, 185, 129, 0.2)';
-            sliceDiffText.style.borderColor = '#10b981';
-            sliceDiffText.style.color = '#34d399';
-          } else if (data.diff < 3.0) {
-            if (sliceResultBadge) sliceResultBadge.classList.remove('perfect-gold-flash');
-            sliceDiffText.textContent = `目标 ${target}% · 误差 ±${data.diff}%`;
-            sliceDiffText.style.background = 'rgba(56, 189, 248, 0.2)';
-            sliceDiffText.style.borderColor = '#38bdf8';
-            sliceDiffText.style.color = '#38bdf8';
-          } else {
-            sliceDiffText.style.background = 'rgba(245, 158, 11, 0.2)';
-            sliceDiffText.style.borderColor = '#f59e0b';
-            sliceDiffText.style.color = '#fbbf24';
-          }
+          if (sliceResultBadge) sliceResultBadge.classList.remove('perfect-gold-flash');
+          sliceDiffText.textContent = `目标 ${target}% · 误差 ±${data.diff}% · ${scoreText}`;
+          sliceDiffText.style.background = 'rgba(245, 158, 11, 0.2)';
+          sliceDiffText.style.borderColor = '#f59e0b';
+          sliceDiffText.style.color = '#fbbf24';
         }
       }
       
@@ -820,23 +828,26 @@
           summaryHtml += `
             <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:6px;font-size:0.82rem">
               <span>${idx === 0 ? '👑 ' : ''}${esc(p.avatar)} <b>${esc(p.name)}</b></span>
-              <span style="font-weight:700;color:var(--accent-core)">${p.ratio} <small style="color:var(--text-muted);font-weight:normal">(${p.diff})</small></span>
+              <span style="font-weight:700;color:var(--accent-core)">${p.ratio} <small style="color:var(--text-muted);font-weight:normal">(${p.diff})</small> <b style="color:#34D399">+${Number(p.earnedScore) || 0}分</b></span>
             </div>
           `;
         });
         summaryHtml += '</div>';
       }
       if (window.showRevealModal) {
-        window.showRevealModal(`🍕 本轮刀工榜首：【${data.bestCutter}】`, '50.0% : 50.0%', 4500, summaryHtml);
+        // 使用真实最佳切割比例，不再硬编码 50:50 误导玩家
+        window.showRevealModal(`🍕 本轮刀工榜首：【${data.bestCutter}】`, data.bestRatio || '本轮结果', 4500, summaryHtml);
       }
     });
 
     socket.on('slice_game_over', (data) => {
       if (window.showGameOverModal) {
         window.showGameOverModal({
-          title: '🍕 切披萨 50:50 颁奖台',
+          title: '🍕 切披萨 颁奖台',
           desc: '人肉激光切割大师诞生！',
-          podium: data.podium || []
+          podium: data.podium || [],
+          standings: data.standings || [],
+          rules: data.rules || []
         });
       }
     });
@@ -850,6 +861,14 @@
       if (socket) bindSocketEvents(socket);
     },
 
+    onGameOver() {
+      if (sliceAnimFrame) {
+        cancelAnimationFrame(sliceAnimFrame);
+        sliceAnimFrame = null;
+      }
+      if (sliceCutPrompt) sliceCutPrompt.classList.add('hidden');
+    },
+
     // 房间状态更新时渲染
     renderState(state) {
       ensureDomElements();
@@ -857,7 +876,12 @@
       if (displayRound) displayRound.textContent = `第 ${state.round}/${state.maxRounds} 轮`;
 
       if (state.status === 'SLICE_CUTTING') {
-        if (wordHintBox) wordHintBox.textContent = `在屏幕上划一刀，将披萨二等分！剩余 ${state.timeLeft}s`;
+        const target = Number(state.targetRatio) || 50;
+        const ratioPrompt = target === 50 ? '50:50 二等分' : `${target}:${(100 - target).toFixed(1)} 悬赏`;
+        const tolerance = Number(state.tolerance) || 2;
+        if (wordHintBox) {
+          wordHintBox.textContent = `将【${state.shape?.name || '披萨'}】切出【${ratioPrompt}】· 误差 ≤ ±${tolerance}% 得精度奖 · 剩余 ${state.timeLeft}s`;
+        }
         if (!hasSubmittedSlice && sliceCutPrompt) {
           sliceCutPrompt.classList.remove('hidden');
         }

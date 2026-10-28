@@ -5,6 +5,8 @@
 // 玩家在手机/键盘上完整复现该序列，按错立即失败，全部正确且最快者得最高分！
 // ===================================================
 
+const { awardScore, buildScoreboard } = require('../gameLifecycle');
+
 const SIMON_COLORS = ['red', 'green', 'blue', 'yellow'];
 
 /**
@@ -75,8 +77,9 @@ function startRound(room, io, broadcastRoom) {
   // 逆向西蒙模式：第 2 轮起 60% 概率触发倒序输入！
   room.isReverse = (room.round >= 2 && Math.random() < 0.65);
 
-  // 计算演示所需时间：每个动作 0.6 秒 + 0.5秒缓冲
-  const demoDuration = Math.ceil(sequence.length * 0.7 + 0.8);
+  // 第 1 轮放慢到 900ms/步，后续 650ms/步；服务端等待时间必须与客户端播放节奏一致
+  const stepMs = room.round === 1 ? 900 : 650;
+  const demoDuration = Math.ceil((sequence.length * stepMs + 450) / 1000);
   room.timeLeft = demoDuration;
 
   broadcastRoom(room);
@@ -86,6 +89,7 @@ function startRound(room, io, broadcastRoom) {
     maxRounds: room.maxRounds,
     sequence,
     isReverse: room.isReverse,
+    stepMs,
     demoDuration
   });
 
@@ -144,6 +148,7 @@ function submitStep(room, player, color, io, broadcastRoom) {
   if (!room.playerInputs[player.token]) {
     room.playerInputs[player.token] = {
       inputs: [],
+      correctSteps: 0,
       isFailed: false,
       isCompleted: false,
       timeUsed: 0,
@@ -161,20 +166,27 @@ function submitStep(room, player, color, io, broadcastRoom) {
   pState.inputs.push(color);
 
   if (color !== expectedColor) {
-    // 按错了，立即淘汰并扣 25 分
+    // 按错只结束本轮，不再扣分；已按对的步数按每步 20 分给部分分
+    const correctSteps = currentStepIdx;
     pState.isFailed = true;
-    pState.scoreGain = -25;
-    player.score = Math.max(0, (player.score || 0) - 25);
+    pState.correctSteps = correctSteps;
+    pState.scoreGain = correctSteps * 20;
+    if (pState.scoreGain > 0) {
+      awardScore(room, player, pState.scoreGain, '正确步数奖励', room.round);
+    }
     io.to(player.id).emit('simon_step_feedback', {
       stepIndex: currentStepIdx,
       isCorrect: false,
       isCompleted: false,
       isFailed: true,
       isReverse: room.isReverse,
-      expectedColor
+      expectedColor,
+      correctSteps,
+      scoreGain: pState.scoreGain
     });
   } else {
     // 按对了
+    pState.correctSteps = pState.inputs.length;
     const isCompleted = pState.inputs.length === expectedSequence.length;
     if (isCompleted) {
       pState.isCompleted = true;
@@ -182,9 +194,10 @@ function submitStep(room, player, color, io, broadcastRoom) {
       pState.timeUsed = parseFloat(timeUsed.toFixed(2));
       const speedBonus = Math.max(0, Math.round((room.timeLeft) * 8));
       const reverseBonus = room.isReverse ? 50 : 0;
-      const scoreGain = 100 + speedBonus + reverseBonus;
-      pState.scoreGain = scoreGain;
-      player.score = (player.score || 0) + scoreGain;
+      awardScore(room, player, 100, '完成奖励', room.round);
+      if (speedBonus > 0) awardScore(room, player, speedBonus, '速度奖励', room.round);
+      if (reverseBonus > 0) awardScore(room, player, reverseBonus, '逆向奖励', room.round);
+      pState.scoreGain = 100 + speedBonus + reverseBonus;
     }
 
     io.to(player.id).emit('simon_step_feedback', {
@@ -193,6 +206,7 @@ function submitStep(room, player, color, io, broadcastRoom) {
       isCompleted,
       isFailed: false,
       isReverse: room.isReverse,
+      correctSteps: pState.correctSteps,
       scoreGain: pState.scoreGain
     });
   }
@@ -232,7 +246,7 @@ function endRound(room, io, broadcastRoom) {
       score: p.score,
       isCompleted: s ? s.isCompleted : false,
       isFailed: s ? s.isFailed : true,
-      completedSteps: s ? s.inputs.length : 0,
+      completedSteps: s ? (s.correctSteps !== undefined ? s.correctSteps : s.inputs.length) : 0,
       timeUsed: s ? s.timeUsed : null,
       scoreGain: s ? s.scoreGain : 0
     };
@@ -272,7 +286,14 @@ function finishGame(room, io, broadcastRoom) {
       name: p.name,
       avatar: p.avatar,
       score: p.score
-    }))
+    })),
+    standings: buildScoreboard(room),
+    rules: [
+      '每按对一步 +20（按错时结算已按对的部分分）',
+      '完整复现额外 +100，剩余时间每秒 +8',
+      '逆向模式额外 +50',
+      '每轮可重播 1 次序列'
+    ]
   });
 
   broadcastRoom(room);

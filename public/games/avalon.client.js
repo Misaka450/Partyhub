@@ -28,6 +28,7 @@
   let avSpeakerName = null;
   let avSpeakerTag = null;
   let btnAvFinishSpeech = null;
+  let btnAvSkipSpeech = null;
   let btnAvMicToggle = null;
   let avSpeechTip = null;
   let avBoardStatus = null;
@@ -52,6 +53,7 @@
     if (!avSpeakerName) avSpeakerName = document.getElementById('av-speaker-name');
     if (!avSpeakerTag) avSpeakerTag = document.getElementById('av-speaker-tag');
     if (!btnAvFinishSpeech) btnAvFinishSpeech = document.getElementById('btn-av-finish-speech');
+    if (!btnAvSkipSpeech) btnAvSkipSpeech = document.getElementById('btn-av-skip-speech');
     if (!btnAvMicToggle) btnAvMicToggle = document.getElementById('btn-av-mic-toggle');
     if (!avSpeechTip) avSpeechTip = document.getElementById('av-speech-tip');
     if (!avBoardStatus) avBoardStatus = document.getElementById('av-board-status');
@@ -73,6 +75,13 @@
         if (window.currentRoomState && window.currentRoomState.selectedTeam && socket) {
           socket.emit('avalon_submit_team', { teamTokens: window.currentRoomState.selectedTeam });
         }
+      });
+    }
+
+    if (btnAvSkipSpeech && !btnAvSkipSpeech._eventsBound) {
+      btnAvSkipSpeech._eventsBound = true;
+      btnAvSkipSpeech.addEventListener('click', () => {
+        if (socket) socket.emit('avalon_skip_speech');
       });
     }
 
@@ -173,10 +182,21 @@
       if (window.playSound) window.playSound('card');
     });
 
+    socket.on('avalon_team_submitted', (data) => {
+      if (!data || !window.showToast) return;
+      window.showToast(
+        data.nextPhase === 'vote'
+          ? `出征队伍已提交：【${data.teamNames}】，直接进入表决`
+          : `出征队伍已提交：【${data.teamNames}】，进入发言阶段`,
+        '⚔️'
+      );
+    });
+
     socket.on('avalon_team_vote_result', (data) => {
-      if (data && window.showToast) {
-        window.showToast(`表决${data.passed ? '通过' : '未通过'}：赞成 ${data.approves} : 反对 ${data.rejects}`, data.passed ? '🛡️' : '❌');
-      }
+      if (!data || !window.showToast) return;
+      const notVoted = (data.voteDetails || []).filter(v => !v.voted).map(v => v.name);
+      const suffix = notVoted.length > 0 ? `；${notVoted.join('、')} 未投票按反对计` : '';
+      window.showToast(`表决${data.passed ? '通过' : '未通过'}：赞成 ${data.approves} : 反对 ${data.rejects}${suffix}`, data.passed ? '🛡️' : '❌');
     });
 
     socket.on('avalon_quest_result', (data) => {
@@ -188,18 +208,22 @@
     socket.on('avalon_game_over', (data) => {
       const isGoodWin = data.winner === 'good';
       const esc = window.escapeHtml || (s => s);
-      const podium = (data.allRoles || []).map(p => ({
-        avatar: p.avatar,
-        name: p.name,
-        detail: `(${esc(p.roleName)})`,
-        score: p.side === 'good' ? (isGoodWin ? 100 : 0) : (!isGoodWin ? 100 : 0)
-      }));
+      const podium = (data.allRoles || [])
+        .sort((a, b) => (b.score || 0) - (a.score || 0))
+        .map(p => ({
+          avatar: p.avatar,
+          name: p.name,
+          detail: `(${esc(p.roleName)})`,
+          score: p.score || 0
+        }));
 
       if (window.showGameOverModal) {
         window.showGameOverModal({
           title: isGoodWin ? '🛡️ 正义阵营胜利！' : '👿 邪恶阵营胜利！',
           desc: data.winReason || '',
-          podium
+          podium,
+          standings: data.standings || [],
+          rules: data.rules || []
         });
       }
     });
@@ -240,8 +264,13 @@
       }
 
       const isLeader = (state.leaderToken === myToken);
+      const me = state.players.find(p => p.token === myToken);
+      const isHost = !!(me && me.isHost);
       if (btnSubmitTeam) {
         btnSubmitTeam.classList.toggle('hidden', !isLeader || state.status !== 'AVALON_TEAM_PROPOSE');
+      }
+      if (btnAvSkipSpeech) {
+        btnAvSkipSpeech.classList.toggle('hidden', state.status !== 'AVALON_SPEECH' || !isHost);
       }
 
       // 麦序发言区域控制
@@ -312,6 +341,16 @@
         if (avBoardStatus) {
           if (state.status === 'AVALON_ROLE_REVEAL') {
             avBoardStatus.textContent = '🔮 夜幕降临，感知阵营中...';
+          } else if (state.status === 'AVALON_TEAM_VOTE') {
+            avBoardStatus.textContent = '🗳️ 全员组队表决中 · 30 秒内未投票视为反对';
+          } else if (state.status === 'AVALON_TEAM_VOTE_RESULT') {
+            avBoardStatus.textContent = '📊 组队表决结果统计中...';
+          } else if (state.status === 'AVALON_QUEST_VOTE') {
+            avBoardStatus.textContent = '🗡️ 远征队员提交任务卡中...';
+          } else if (state.status === 'AVALON_QUEST_RESULT') {
+            avBoardStatus.textContent = '📜 任务结果揭晓中...';
+          } else if (state.status === 'GAME_OVER') {
+            avBoardStatus.textContent = '🏁 本局已结束，等待房主开启下一局';
           } else {
             avBoardStatus.textContent = isLeader ? `👑 你是队长！请选择 ${state.requiredTeamCount} 名队员` : `👑 队长【${state.leaderName}】挑选队员中 (${state.selectedTeam.length}/${state.requiredTeamCount})`;
           }

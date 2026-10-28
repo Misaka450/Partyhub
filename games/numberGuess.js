@@ -6,7 +6,7 @@
 // 揭晓真实答案后，谁的估算值与真相最接近，谁就能斩获高分！
 // ===================================================
 
-const { shuffle } = require('./shuffle');
+const { awardScore, buildScoreboard } = require('../gameLifecycle');
 
 // 精选聚会常识与趣味数值估算题库
 const TRIVIA_QUESTIONS = [
@@ -79,12 +79,21 @@ const TRIVIA_QUESTIONS = [
 ];
 
 /**
- * 纯函数：随机挑选一道题目
- * @param {number} round 当前轮次
+ * 本局不放回抽题：避免“猫咪胡须”这类题目连续出现
+ * @param {Object} room 房间对象
  */
-function pickTrivia(round = 1) {
-  const shuffled = shuffle(TRIVIA_QUESTIONS);
-  const q = shuffled[(round - 1) % shuffled.length];
+function pickTrivia(room) {
+  if (!Array.isArray(room.usedTriviaIndexes)) room.usedTriviaIndexes = [];
+  let available = TRIVIA_QUESTIONS
+    .map((_, idx) => idx)
+    .filter(idx => !room.usedTriviaIndexes.includes(idx));
+  if (available.length === 0) {
+    room.usedTriviaIndexes = [];
+    available = TRIVIA_QUESTIONS.map((_, idx) => idx);
+  }
+  const index = available[Math.floor(Math.random() * available.length)];
+  room.usedTriviaIndexes.push(index);
+  const q = TRIVIA_QUESTIONS[index];
   return {
     question: q.question,
     answer: q.answer,
@@ -124,21 +133,27 @@ function evaluateGuesses(submissions, truth) {
   let validRank = 0;
   evaluated.forEach((item) => {
     if (item.isBust) {
+      item.rank = 0;
+      item.rankGain = 0;
+      item.bullseyeBonus = 0;
       item.scoreGain = 0;
-    } else {
-      let gain = 30;
-      if (validRank === 0) {
-        gain = 160;
-        // 正中靶心完全猜中额外 +100
-        if (item.diff === 0) gain += 100;
-      } else if (validRank === 1) {
-        gain = 100;
-      } else if (validRank === 2) {
-        gain = 60;
-      }
-      item.scoreGain = gain;
-      validRank++;
+      return;
     }
+    let rankGain = 30;
+    if (validRank === 0) {
+      rankGain = 160;
+    } else if (validRank === 1) {
+      rankGain = 100;
+    } else if (validRank === 2) {
+      rankGain = 60;
+    }
+    // 正中靶心完全猜中额外 +100
+    const bullseyeBonus = item.diff === 0 ? 100 : 0;
+    item.rank = validRank + 1;
+    item.rankGain = rankGain;
+    item.bullseyeBonus = bullseyeBonus;
+    item.scoreGain = rankGain + bullseyeBonus;
+    validRank++;
   });
 
   return evaluated;
@@ -154,6 +169,7 @@ function initRoomState(room) {
   room.maxRounds = room.maxRounds || 3;
   room.currentTrivia = null;
   room.playerGuesses = {}; // token -> guessNum
+  room.usedTriviaIndexes = [];
   room.timeLeft = 12;
   clearInterval(room.timer);
   room.timer = null;
@@ -177,6 +193,7 @@ function startGame(room, io, broadcastRoom) {
   room.roundTimeout = null;
 
   room.round = 1;
+  room.usedTriviaIndexes = [];
   startRound(room, io, broadcastRoom);
 }
 
@@ -190,7 +207,7 @@ function startRound(room, io, broadcastRoom) {
   clearTimeout(room.roundTimeout);
   room.roundTimeout = null;
 
-  const trivia = pickTrivia(room.round);
+  const trivia = pickTrivia(room);
   room.currentTrivia = trivia;
   room.playerGuesses = {};
   room.status = 'NUMBER_GUESSING';
@@ -268,11 +285,15 @@ function endRound(room, io, broadcastRoom) {
 
   const evaluated = evaluateGuesses(submissions, truth);
 
-  // 累加玩家总积分
+  // 累加玩家总积分：名次分与正中奖分开入账，结算页可逐项解释
   evaluated.forEach(item => {
     const p = room.players.find(pl => pl.token === item.playerToken);
-    if (p && item.scoreGain > 0) {
-      p.score = (p.score || 0) + item.scoreGain;
+    if (!p) return;
+    if (item.rankGain > 0) {
+      awardScore(room, p, item.rankGain, item.rank === 1 ? '最接近奖励' : `第 ${item.rank} 名`, room.round);
+    }
+    if (item.bullseyeBonus > 0) {
+      awardScore(room, p, item.bullseyeBonus, '正中答案', room.round);
     }
   });
 
@@ -288,6 +309,10 @@ function endRound(room, io, broadcastRoom) {
       avatar: e.avatar,
       guess: e.guessNum,
       diff: e.diff === Infinity ? null : e.diff,
+      isBust: e.isBust,
+      rank: e.rank,
+      rankGain: e.rankGain,
+      bullseyeBonus: e.bullseyeBonus,
       scoreGain: e.scoreGain
     }))
   });
@@ -319,7 +344,13 @@ function finishGame(room, io, broadcastRoom) {
       name: p.name,
       avatar: p.avatar,
       score: p.score
-    }))
+    })),
+    standings: buildScoreboard(room),
+    rules: [
+      '每轮最接近者 +160，第 2 名 +100，第 3 名 +60，第 4 名及以后 +30',
+      '正中答案额外 +100',
+      '每局题目不重复（题目用完才会重新洗牌）'
+    ]
   });
 
   broadcastRoom(room);

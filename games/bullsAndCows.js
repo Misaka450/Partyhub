@@ -1,4 +1,5 @@
 const { shuffle } = require('./shuffle');
+const { rejectPlayer } = require('../gameFeedback');
 
 function generateSecretCode() {
   const digits = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
@@ -40,6 +41,8 @@ function startGame(room, io, broadcastRoom) {
     return;
   }
 
+  // 开局时按当前设置重算竞速总时长，避免沿用 initRoomState 时的旧默认值
+  room.maxTime = Math.min(600, Math.max(30, Number.isFinite(room.bcTime) && room.bcTime > 0 ? Math.round(room.bcTime) : 120));
   room.secretCode = generateSecretCode();
   room.playerGuesses = {};
   room.players.forEach(p => {
@@ -66,22 +69,35 @@ function startGame(room, io, broadcastRoom) {
 }
 
 function submitGuess(room, playerToken, guessStr, io, broadcastRoom) {
-  if (room.status !== 'BC_PLAYING') return;
+  if (room.status !== 'BC_PLAYING') {
+    rejectPlayer(io, room, playerToken, 'GAME_NOT_PLAYING', '本局已结束，请等待下一局', { action: 'bc_submit_guess' });
+    return;
+  }
   const player = room.players.find(p => p.token === playerToken);
   if (!player) return;
 
-  // 防御：客户端可能发送缺字段/非字符串数据，直接忽略防止崩溃
-  if (typeof guessStr !== 'string') return;
+  if (typeof guessStr !== 'string') {
+    rejectPlayer(io, room, playerToken, 'INVALID_INPUT', '请输入 4 位数字', { action: 'bc_submit_guess' });
+    return;
+  }
 
   const guess = guessStr.trim();
   if (guess.length !== 4 || !/^\d{4}$/.test(guess)) {
+    rejectPlayer(io, room, playerToken, 'INVALID_FORMAT', '请输入 4 位数字', { action: 'bc_submit_guess' });
     return;
   }
   // 检查数字是否重复
   if (new Set(guess.split('')).size !== 4) {
-    io.to(player.id).emit('system_message', '⚠️ 猜想的 4 位数字必须互不重复！');
+    rejectPlayer(io, room, playerToken, 'DUPLICATE_DIGITS', '4 位数字必须互不重复', { action: 'bc_submit_guess' });
     return;
   }
+
+  const now = Date.now();
+  if (player.lastGuessAt && now - player.lastGuessAt < 500) {
+    rejectPlayer(io, room, playerToken, 'TOO_FAST', '提交太快了，请稍后再试', { action: 'bc_submit_guess' });
+    return;
+  }
+  player.lastGuessAt = now;
 
   const { a, b } = evaluateGuess(room.secretCode, guess);
   if (!room.playerGuesses[playerToken]) room.playerGuesses[playerToken] = [];

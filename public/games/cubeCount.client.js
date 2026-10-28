@@ -319,6 +319,9 @@
     socket.on('cube_start_observe', (data) => {
       setCubeObserveMode();
       currentCubeGrid = data.grid;
+      if (data.isTutorial && cubePromptSub) {
+        cubePromptSub.textContent = '（教学轮：被前方方块完全挡住的柱子也要计入总数）';
+      }
       const { w, h, dpr } = initCubeCanvasResolution();
       if (!cubeCanvas || !cubeCtx) return;
       cubeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -346,7 +349,18 @@
       }
       if (cubePromptTitle) cubePromptTitle.textContent = `🎯 正确方块总数：【${data.totalCubes} 个】`;
       if (cubePromptSub) cubePromptSub.textContent = '（绿色圆圈标明了各柱高度 · 正在结算战报）';
-      if (window.showRevealModal) window.showRevealModal('🧊 正确方块总数：', `${data.totalCubes} 个`, 3500);
+      const esc = window.escapeHtml || (s => s);
+      let detailHtml = '<div style="display:grid;gap:6px;margin-top:6px;text-align:left">';
+      (data.answersSummary || []).forEach(p => {
+        detailHtml += `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:6px;font-size:0.8rem">
+            <span>${esc(p.avatar)} <b>${esc(p.name)}</b> 答 ${esc(String(p.option))}</span>
+            <span style="font-weight:700;color:${p.isCorrect ? 'var(--success)' : 'var(--text-muted)'}">${p.isCorrect ? '✅' : '❌'} +${p.earnedScore || 0}分</span>
+          </div>
+        `;
+      });
+      detailHtml += '</div>';
+      if (window.showRevealModal) window.showRevealModal('🧊 正确方块总数：', `${data.totalCubes} 个`, 3500, detailHtml);
     });
 
     socket.on('cube_game_over', (data) => {
@@ -354,7 +368,9 @@
         window.showGameOverModal({
           title: '🧊 3D 几何数方块 空间总榜',
           desc: '空间想象力之王诞生！',
-          podium: data.podium || []
+          podium: data.podium || [],
+          standings: data.standings || [],
+          rules: data.rules || []
         });
       }
     });
