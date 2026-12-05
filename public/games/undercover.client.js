@@ -4,7 +4,7 @@
  * 【谁是卧底 · 独立前端客户端模块】
  * 
  * 💡 小白通俗解释：
- * 包含私密词语遮罩卡片、轮流发言麦序、开麦闭麦切换、投票淘汰卡片交互与终局结算。
+ * 包含私密词语遮罩卡片、轮流发言麦序、投票淘汰卡片交互与终局结算。
  * 对外注册至 window.PartyGames['undercover']。
  * ============================================================================
  */
@@ -19,7 +19,6 @@
   let ucWordText = null;
   let ucRoleLabel = null;
   let btnFinishSpeech = null;
-  let btnUcMicToggle = null;
   let ucSpeakerName = null;
   let ucSpeakerAvatar = null;
   let ucSpeechTip = null;
@@ -35,7 +34,6 @@
     if (!ucWordText) ucWordText = document.getElementById('uc-word-text');
     if (!ucRoleLabel) ucRoleLabel = document.getElementById('uc-role-label');
     if (!btnFinishSpeech) btnFinishSpeech = document.getElementById('btn-finish-speech');
-    if (!btnUcMicToggle) btnUcMicToggle = document.getElementById('btn-uc-mic-toggle');
     if (!ucSpeakerName) ucSpeakerName = document.getElementById('uc-speaker-name');
     if (!ucSpeakerAvatar) ucSpeakerAvatar = document.getElementById('uc-speaker-avatar');
     if (!ucSpeechTip) ucSpeechTip = document.getElementById('uc-speech-tip');
@@ -99,24 +97,7 @@
     if (btnFinishSpeech && !btnFinishSpeech._eventsBound) {
       btnFinishSpeech._eventsBound = true;
       btnFinishSpeech.addEventListener('click', () => {
-        if (window.voiceManager && window.voiceManager.isMicEnabled) {
-          window.voiceManager.toggleMic().catch(() => {});
-        }
         if (socket) socket.emit('uc_finish_speech');
-      });
-    }
-
-    if (btnUcMicToggle && !btnUcMicToggle._eventsBound) {
-      btnUcMicToggle._eventsBound = true;
-      btnUcMicToggle.addEventListener('click', async () => {
-        if (window.voiceManager) {
-          const isEnabled = await window.voiceManager.toggleMic();
-          btnUcMicToggle.textContent = isEnabled ? '🔴 闭麦' : '🎤 开麦发言';
-          btnUcMicToggle.className = isEnabled ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary';
-          if (isEnabled && window.currentRoomState?.players?.length > 8 && window.showToast) {
-            window.showToast('💡 房间人数较多（>8人），发言完毕后请及时闭麦以节省移动端网络与电量', '🎙️');
-          }
-        }
       });
     }
 
@@ -200,14 +181,6 @@
       if (btnFinishSpeech) btnFinishSpeech.classList.toggle('hidden', !isMySpeechTurn);
       if (ucSpeechForm) ucSpeechForm.classList.toggle('hidden', !isMySpeechTurn);
       if (ucSpeechInput) ucSpeechInput.disabled = !isMySpeechTurn;
-      if (btnUcMicToggle) {
-        btnUcMicToggle.classList.toggle('hidden', !isMySpeechTurn);
-        if (isMySpeechTurn && window.voiceManager) {
-          const isMicOn = window.voiceManager.isMicEnabled;
-          btnUcMicToggle.textContent = isMicOn ? '🔴 闭麦' : '🎤 开麦发言';
-          btnUcMicToggle.className = isMicOn ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary';
-        }
-      }
 
       if (state.currentSpeakerName && ucSpeakerName) {
         ucSpeakerName.textContent = state.currentSpeakerName;
@@ -218,7 +191,7 @@
 
       if (ucSpeechTip) {
         if (state.status === 'UC_SPEAKING') {
-          ucSpeechTip.textContent = isMySpeechTurn ? '轮到你发言（主区打字或开麦，仅参战玩家可见）' : '正在发言中...';
+          ucSpeechTip.textContent = isMySpeechTurn ? '轮到你发言（主区打字，仅参战玩家可见）' : '正在发言中...';
         } else {
           ucSpeechTip.textContent = '等待进入下一阶段';
         }

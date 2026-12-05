@@ -325,7 +325,6 @@ const ucSpeakerSpotlight = document.getElementById('uc-speaker-spotlight');
 const ucSpeakerAvatar = document.getElementById('uc-speaker-avatar');
 const ucSpeakerName = document.getElementById('uc-speaker-name');
 const ucSpeechTip = document.getElementById('uc-speech-tip');
-const btnUcMicToggle = document.getElementById('btn-uc-mic-toggle');
 const btnFinishSpeech = document.getElementById('btn-finish-speech');
 const ucPlayerGrid = document.getElementById('uc-player-grid');
 const ucStageDesc = document.getElementById('uc-stage-desc');
@@ -345,7 +344,6 @@ const avSpeakerAvatar = document.getElementById('av-speaker-avatar');
 const avSpeakerName = document.getElementById('av-speaker-name');
 const avSpeakerTag = document.getElementById('av-speaker-tag');
 const avSpeechTip = document.getElementById('av-speech-tip');
-const btnAvMicToggle = document.getElementById('btn-av-mic-toggle');
 const btnAvFinishSpeech = document.getElementById('btn-av-finish-speech');
 
 // UNO DOM
@@ -371,67 +369,6 @@ const chatInput = document.getElementById('chat-input');
 const reactionContainer = document.getElementById('reaction-container');
 const confettiCanvas = document.getElementById('confetti-canvas');
 const confettiCtx = confettiCanvas.getContext('2d');
-
-// 实时语音回调绑定 (WebRTC 声浪与状态同步)
-if (window.voiceManager) {
-  window.voiceManager.onSpeakingChange = (token, isSpeaking, volume) => {
-    // 1. 阿瓦隆麦序声浪可视化
-    if (currentGameType === 'avalon' && currentRoomState && currentRoomState.status === 'AVALON_SPEECH') {
-      if (currentRoomState.currentSpeakerToken === token) {
-        const waveBars = document.querySelectorAll('#av-voice-waves span');
-        waveBars.forEach((span, idx) => {
-          if (isSpeaking) {
-            const factor = [0.45, 0.85, 1.0, 0.7, 0.5][idx] || 0.6;
-            const dynamicHeight = Math.max(20, Math.min(100, (volume * 1.3) * factor));
-            span.style.height = `${dynamicHeight}%`;
-            span.style.background = 'var(--primary)';
-          } else {
-            span.style.height = '20%';
-            span.style.background = 'rgba(255,255,255,0.2)';
-          }
-        });
-      }
-    }
-
-    // 2. 谁是卧底麦序声浪可视化
-    if (currentGameType === 'undercover' && currentRoomState && currentRoomState.status === 'UC_SPEAKING') {
-      if (currentRoomState.currentSpeakerToken === token) {
-        const ucWaves = document.querySelectorAll('#uc-voice-waves span');
-        ucWaves.forEach((span, idx) => {
-          if (isSpeaking) {
-            const factor = [0.45, 0.85, 1.0, 0.7, 0.5][idx] || 0.6;
-            const dynamicHeight = Math.max(20, Math.min(100, (volume * 1.3) * factor));
-            span.style.height = `${dynamicHeight}%`;
-            span.style.background = 'var(--primary)';
-          } else {
-            span.style.height = '20%';
-            span.style.background = 'rgba(255,255,255,0.2)';
-          }
-        });
-        if (ucSpeechTip) {
-          ucSpeechTip.textContent = isSpeaking ? '正在语音发言...' : '轮到发言中...';
-          ucSpeechTip.style.color = isSpeaking ? 'var(--primary)' : 'var(--text-muted)';
-        }
-      }
-    }
-
-    // 3. 玩家席位卡片与侧边栏高亮动效
-    document.querySelectorAll(`.p-card[data-token="${token}"], .av-p-card[data-token="${token}"], .uc-player-card[data-token="${token}"], .player-item[data-token="${token}"]`).forEach(el => {
-      el.classList.toggle('is-speaking', isSpeaking);
-    });
-  };
-
-  window.voiceManager.onStatusChange = (isMicEnabled, hasPermission) => {
-    if (btnAvMicToggle && currentRoomState && currentRoomState.status === 'AVALON_SPEECH' && currentRoomState.currentSpeakerToken === myPlayerToken) {
-      btnAvMicToggle.textContent = isMicEnabled ? '🔴 闭麦' : '🎤 开麦发言';
-      btnAvMicToggle.className = isMicEnabled ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary';
-    }
-    if (btnUcMicToggle && currentRoomState && currentRoomState.status === 'UC_SPEAKING' && currentRoomState.currentSpeakerToken === myPlayerToken) {
-      btnUcMicToggle.textContent = isMicEnabled ? '🔴 闭麦' : '🎤 开麦发言';
-      btnUcMicToggle.className = isMicEnabled ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary';
-    }
-  };
-}
 
 let isChatCollapsed = window.innerWidth < 768;
 let unreadMessageCount = 0;
@@ -1243,11 +1180,6 @@ socket.on('joined_successfully', (data) => {
   myPlayerId = data.playerId;
   isHost = !!data.isHost;
 
-  // 动态同步服务端下发的 STUN/TURN 语音服务器配置
-  if (data.iceServers && window.voiceManager) {
-    window.voiceManager.setIceServers(data.iceServers);
-  }
-
   // 以服务端下发的 token 为准并持久化（双写 sessionStorage + localStorage，标签页隔离，审计 R2-16）
   if (data.playerToken) {
     myPlayerToken = data.playerToken;
@@ -1301,9 +1233,6 @@ function resetRoomLocalState() {
   myUnoHand = [];
   // 主动退出/被踢后不再自动回房：清除本标签页记录的最近房间（UI 审计 P2 配套）
   safeRemoveItem('dg_last_room', true);
-  if (window.voiceManager) {
-    window.voiceManager.destroy();
-  }
   if (typeof chatMessages !== 'undefined' && chatMessages) {
     chatMessages.innerHTML = '<div class="chat-system-msg">🎉 欢迎加入！和朋友输入相同房间号即可一起开黑～</div>';
   }
@@ -1979,11 +1908,6 @@ function handleRoomState(state) {
   const prevStatus = currentRoomState?.status;
   currentRoomState = state;
   currentGameType = state.gameType || 'draw-guess';
-  // 初始化语音引擎：注意字段是 roomId（服务端 room_state 广播的字段名），
-  // 误用 state.id 会让语音模块永远不初始化（审计 C1）
-  if (window.voiceManager && state.roomId && myPlayerToken) {
-    window.voiceManager.init(socket, myPlayerToken, state.roomId);
-  }
   updateGameStageView(currentGameType);
 
   const me = state.players.find(p => p.token === myPlayerToken || p.id === socket.id);

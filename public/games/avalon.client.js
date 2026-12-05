@@ -29,7 +29,6 @@
   let avSpeakerTag = null;
   let btnAvFinishSpeech = null;
   let btnAvSkipSpeech = null;
-  let btnAvMicToggle = null;
   let avSpeechTip = null;
   let avBoardStatus = null;
   let avalonAssassinModal = null;
@@ -54,7 +53,6 @@
     if (!avSpeakerTag) avSpeakerTag = document.getElementById('av-speaker-tag');
     if (!btnAvFinishSpeech) btnAvFinishSpeech = document.getElementById('btn-av-finish-speech');
     if (!btnAvSkipSpeech) btnAvSkipSpeech = document.getElementById('btn-av-skip-speech');
-    if (!btnAvMicToggle) btnAvMicToggle = document.getElementById('btn-av-mic-toggle');
     if (!avSpeechTip) avSpeechTip = document.getElementById('av-speech-tip');
     if (!avBoardStatus) avBoardStatus = document.getElementById('av-board-status');
     if (!avalonAssassinModal) avalonAssassinModal = document.getElementById('avalon-assassin-modal');
@@ -89,31 +87,7 @@
       btnAvFinishSpeech._eventsBound = true;
       btnAvFinishSpeech.addEventListener('click', () => {
         if (socket) socket.emit('avalon_finish_speech');
-        if (window.voiceManager && window.voiceManager.isMicEnabled) {
-          window.voiceManager.setMute(true);
-        }
         if (window.playSound) window.playSound('pop');
-      });
-    }
-
-    if (btnAvMicToggle && !btnAvMicToggle._eventsBound) {
-      btnAvMicToggle._eventsBound = true;
-      btnAvMicToggle.addEventListener('click', async () => {
-        if (!window.voiceManager) return;
-        try {
-          const isEnabled = await window.voiceManager.toggleMic();
-          btnAvMicToggle.textContent = isEnabled ? '🔴 闭麦' : '🎤 开麦发言';
-          btnAvMicToggle.className = isEnabled ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary';
-          if (window.showToast) {
-            window.showToast(isEnabled ? '麦克风已开启，请开始发言 🎤' : '麦克风已静音 🔇', isEnabled ? '🎤' : '🔇');
-          }
-          if (isEnabled && window.currentRoomState?.players?.length > 8 && window.showToast) {
-            window.showToast('💡 房间人数较多（>8人），发言完毕后请及时闭麦以节省移动端网络与电量', '🎙️');
-          }
-        } catch (err) {
-          console.warn('麦克风开启异常:', err);
-          if (window.showToast) window.showToast('无法启动麦克风：请检查浏览器麦克风授权与 HTTPS 环境 ⚠️', '⚠️');
-        }
       });
     }
 
@@ -282,26 +256,14 @@
 
         const isCurrentSpeaker = (state.currentSpeakerToken === myToken);
         if (btnAvFinishSpeech) btnAvFinishSpeech.classList.toggle('hidden', !isCurrentSpeaker);
-        if (btnAvMicToggle) {
-          btnAvMicToggle.classList.toggle('hidden', !isCurrentSpeaker);
-          if (isCurrentSpeaker && window.voiceManager) {
-            const isMicOn = window.voiceManager.isMicEnabled;
-            btnAvMicToggle.textContent = isMicOn ? '🔴 闭麦' : '🎤 开麦发言';
-            btnAvMicToggle.className = isMicOn ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary';
-          }
-        }
 
         if (avSpeechTip) {
           if (isCurrentSpeaker) {
-            const isMicOn = window.voiceManager && window.voiceManager.isMicEnabled;
-            avSpeechTip.textContent = isMicOn ? '🎤 麦克风已开启，请陈述观点（完毕点击【结束发言】）' : '🎤 轮到你发言！请点击【开麦发言】阐述观点';
+            avSpeechTip.textContent = '🎤 轮到你发言！（完毕点击【结束发言】）';
             avSpeechTip.style.color = '#60A5FA';
           } else {
             avSpeechTip.textContent = `👂 正在倾听【${state.currentSpeakerName}】发言... (${state.timeLeft}s)`;
             avSpeechTip.style.color = '#94A3B8';
-            if (window.voiceManager && window.voiceManager.isMicEnabled) {
-              window.voiceManager.setMute(true);
-            }
           }
         }
         if (avBoardStatus) avBoardStatus.textContent = `🎙️ 全员轮流发言中 (当前麦序: ${state.currentSpeakerName})`;

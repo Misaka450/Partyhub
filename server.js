@@ -35,7 +35,7 @@ app.set('trust proxy', 1);
 // ===== 安全增强中间件 =====
 // 1. Helmet：自动配置 HTTP 安全响应头（防点击劫持、防嗅探、启用 HSTS 等）
 app.use(helmet({
-  contentSecurityPolicy: false, // 禁用默认严格 CSP 以兼容动态内联样式与 WebRTC 媒体流
+  contentSecurityPolicy: false, // 禁用默认严格 CSP 以兼容动态内联样式
   crossOriginEmbedderPolicy: false
 }));
 
@@ -103,58 +103,6 @@ function getDrawGuard(room) {
   return room.drawGuard;
 }
 
-/**
- * 公开免费 STUN 服务器列表：不含任何凭据，可安全下发给未鉴权请求
- */
-const PUBLIC_STUN_SERVERS = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun2.l.google.com:19302' },
-  { urls: 'stun:stun.cloudflare.com:1337' }
-];
-
-/**
- * 获取 WebRTC 的 ICE/STUN/TURN 服务器配置
- * 默认仅包含 Google / Cloudflare 的公开免费 STUN 服务器；
- * 若在环境变量中配置了 TURN 服务器（例如部署在自己云服务器上的 coturn），则合并加入，
- * 解决移动端4G/5G或对称 NAT 复杂网络环境下两个玩家无法直接建立 P2P 语音连接的问题。
- * 注意：本函数的返回值可能包含 TURN 中继凭据，只能下发给已验证在房的真实玩家。
- */
-function getIceServers(userToken = 'guest') {
-  // 必须拷贝公共列表：下方 push 会原地修改数组，不能污染 PUBLIC_STUN_SERVERS 常量
-  const iceServers = [...PUBLIC_STUN_SERVERS];
-
-  // 支持通过环境变量 TURN_URL 或 TURN_URLS（逗号分隔）配置自建或第三方 TURN 中继服务
-  const turnUrls = process.env.TURN_URLS || process.env.TURN_URL;
-  if (turnUrls) {
-    const urls = turnUrls.split(',').map(u => u.trim()).filter(Boolean);
-    const turnSecret = process.env.TURN_SECRET;
-    if (turnSecret) {
-      // RFC 5766 REST API 动态短效凭据（1 小时有效期，审计 L11）
-      const crypto = require('crypto');
-      const expiry = Math.floor(Date.now() / 1000) + 3600;
-      const username = `${expiry}:${userToken}`;
-      const hmac = crypto.createHmac('sha1', turnSecret);
-      hmac.update(username);
-      const credential = hmac.digest('base64');
-      iceServers.push({
-        urls,
-        username,
-        credential
-      });
-    } else {
-      // 静态用户名密码（若未配置 TURN_SECRET 时的降级兜底）
-      iceServers.push({
-        urls,
-        username: process.env.TURN_USERNAME || '',
-        credential: process.env.TURN_CREDENTIAL || process.env.TURN_PASSWORD || ''
-      });
-    }
-  }
-
-  return iceServers;
-}
-
 // ===== 维度二优化：网络传输压缩与静态资源协商缓存 =====
 // 1. 开启 Gzip/Brotli 文本压缩：对 HTML、CSS、JS、JSON 资源进行实时压缩，通常可缩减 70%~80% 传输体积，首屏秒开
 app.use(compression({
@@ -173,24 +121,6 @@ app.use(express.static(path.join(__dirname, 'public'), {
     }
   }
 }));
-
-// 提供 ICE/TURN 服务器配置接口，供前端语音模块随时拉取
-app.get('/api/ice-servers', (req, res) => {
-  const { roomId, token } = req.query;
-  // 会话校验：传参则校验房间与玩家存在，未在合法房间内的非法探测拦截（审计 L11）
-  if (roomId || token) {
-    const room = rooms.get(roomId);
-    if (!room || !room.players.some(p => p.token === token)) {
-      return res.status(403).json({ error: '未授权访问内部语音中继凭据' });
-    }
-    // 已验证在房的真实玩家：可下发含 TURN 中继凭据的完整配置
-    return res.json({ iceServers: getIceServers(token || 'user') });
-  }
-  // 匿名请求（审计 P1-2）：只返回无凭据的公开 STUN。
-  // 原实现两参都不传即完全跳过校验并返回完整 ICE 配置，
-  // 配置了 TURN_SECRET 时任何互联网匿名请求都能拿到 RFC 5766 短效中继凭据白嫖带宽。
-  res.json({ iceServers: [...PUBLIC_STUN_SERVERS] });
-});
 
 const rooms = new Map();
 const MAX_ROOMS = 100; // 全局最大房间数量上限，防止恶意刷房耗尽服务器内存
@@ -555,8 +485,7 @@ io.on('connection', (socket) => {
       playerId: socket.id,
       playerToken: player.token,
       reconnectSecret: player.reconnectSecret,
-      isHost: player.isHost,
-      iceServers: getIceServers(player.token)
+      isHost: player.isHost
     });
 
     if (room.gameType === 'draw-guess' && room.drawHistory && room.drawHistory.length > 0) {
@@ -902,7 +831,6 @@ io.on('connection', (socket) => {
         target.offlineTimer = null;
       }
       io.to(target.id).emit('kicked');
-      io.to(room.id).emit('voice_peer_leave', { playerToken: target.token });
       // 先通知引擎修正回合指针（被踢者可能是当前回合玩家，审计 R2-02），再移出席位
       room.players.splice(targetIndex, 1);
       notifyPlayerRemoved(room, targetIndex);
@@ -912,7 +840,7 @@ io.on('connection', (socket) => {
         kickedSocket.leave(room.id);
         // 延迟 300ms 强制断开底层连接（审计 P2-1）：先让 'kicked' 事件送达客户端触发本地登出，
         // 再断开以彻底废弃该连接（其闭包内的 currentRoomId/currentPlayerToken 随之失效），
-        // 杜绝被踢者继续向房间广播幽灵 voice_status / 索取 ping_sync 全量状态。
+        // 杜绝被踢者继续向房间索取 ping_sync 全量状态。
         // 玩家此时已从 room.players 移除，其 disconnect 处理器查无此人，不会建立 90 秒保留计时器。
         setTimeout(() => {
           try { kickedSocket.disconnect(true); } catch (e) { /* 连接可能已自行断开，忽略 */ }
@@ -1048,67 +976,12 @@ io.on('connection', (socket) => {
     safeEngineCall
   });
 
-  // =====================【实时语音 WebRTC 信令中继】=====================
-  socket.on('voice_signal', (payload) => {
-    // 健壮性守卫（QA-M3）：null 报文兜底，字段合法性由下方既有频控/类型校验拦截
-    const { toToken, signal } = payload || {};
-    if (!currentRoomId || !currentPlayerToken || typeof toToken !== 'string' || !signal) return;
-    const room = rooms.get(currentRoomId);
-    if (!room) return;
-
-    // 安全防御（审计 M7）：频控与体积上限，防止信令通道被作为广播放大/洪泛攻击
-    const nowSignalAt = Date.now();
-    if (!socket.voiceSignalWindow || nowSignalAt - socket.voiceSignalWindow > 1000) {
-      socket.voiceSignalWindow = nowSignalAt;
-      socket.voiceSignalCount = 0;
-    }
-    socket.voiceSignalCount = (socket.voiceSignalCount || 0) + 1;
-    if (socket.voiceSignalCount > 50) return;
-
-    if (typeof signal !== 'object') return;
-    try {
-      const signalSize = JSON.stringify(signal).length;
-      if (signalSize > 4096) return;
-    } catch (e) {
-      return;
-    }
-
-    const targetPlayer = room.players.find(p => p.token === toToken);
-    if (!targetPlayer) return;
-    const targetSocket = io.sockets.sockets.get(targetPlayer.id);
-    if (targetSocket && targetSocket.connected) {
-      targetSocket.emit('voice_signal', {
-        fromToken: currentPlayerToken,
-        signal
-      });
-    }
-  });
-
-  socket.on('voice_status', (payload) => {
-    // 健壮性守卫（QA-M3）：null 报文兜底，缺字段时按 false 广播不影响其他端
-    const { isMuted, isSpeaking } = payload || {};
-    if (!currentRoomId || !currentPlayerToken) return;
-    socket.to(currentRoomId).emit('voice_status_update', {
-      playerToken: currentPlayerToken,
-      isMuted: !!isMuted,
-      isSpeaking: !!isSpeaking
-    });
-  });
-
-  socket.on('voice_join_mesh', () => {
-    if (!currentRoomId || !currentPlayerToken) return;
-    socket.to(currentRoomId).emit('voice_peer_joined', {
-      playerToken: currentPlayerToken
-    });
-  });
-
   // 玩家主动退出房间
   socket.on('leave_room', () => {
     if (!currentRoomId) return;
     const room = rooms.get(currentRoomId);
     if (!room) return;
 
-    socket.to(currentRoomId).emit('voice_peer_leave', { playerToken: currentPlayerToken });
     socket.leave(currentRoomId);
 
     const idx = room.players.findIndex(p => p.token === currentPlayerToken);
@@ -1161,7 +1034,6 @@ io.on('connection', (socket) => {
         const idx = room.players.findIndex(p => p.token === player.token);
         if (idx !== -1) {
           const removed = room.players.splice(idx, 1)[0];
-          io.to(room.id).emit('voice_peer_leave', { playerToken: removed.token });
           // 通知引擎修正回合指针（掉线超时被移除的玩家可能是当前回合玩家，审计 R2-02）
           notifyPlayerRemoved(room, idx);
           io.to(room.id).emit('system_message', `🚪 【${removed.name}】离开了房间`);
