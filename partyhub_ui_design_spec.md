@@ -1,27 +1,28 @@
 # PartyHub 聚会游戏大厅 · 架构与温润奶油治愈系 UI 重设计规范 (Design Spec for Stitch)
 
-> **设计基调**：本规范以 PartyHub 当前真实的代码工程与功能实现为唯一基准，**完整收录全部 19 款小游戏的真实 DOM 架构与交互机制（无任何省略与合并）**，并将全站 UI 风格全面重塑为 **温润奶油治愈系 (Warm Creamy Healing Style)**。告别冷硬压抑的死黑或高饱和科技感，采用如同“热燕麦奶、厚切黄油吐司、森林小动物野餐”般的温润轻柔视感，给聚会中的朋友营造松弛、温馨、无压力的陪伴体验。
+> **设计基调**：本规范以 PartyHub 当前真实的代码工程与功能实现为唯一基准，**完整收录全部 16 款小游戏的真实 DOM 架构与交互机制（无任何省略与合并）**，并将全站 UI 风格全面重塑为 **温润奶油治愈系 (Warm Creamy Healing Style)**。告别冷硬压抑的死黑或高饱和科技感，采用如同“热燕麦奶、厚切黄油吐司、森林小动物野餐”般的温润轻柔视感，给聚会中的朋友营造松弛、温馨、无压力的陪伴体验。
 
 ---
 
 ## 一、 当前真实项目结构与代码资产映射 (Codebase Structure)
 
-PartyHub 采用 **极简原生单页架构 (Vanilla ES6+ SPA) + Node.js/Socket.IO 服务端**，无厚重打包工具，真实目录与文件结构如下：
+PartyHub 采用 **极简原生单页架构 (Vanilla ES6+ SPA) + Node.js/Socket.IO 服务端**，无厚重打包工具，主要目录与文件结构如下：
 
 ```text
-/opt/draw-guess/
+PartyHub/
 ├── server.js                          # Express HTTP服务 + Socket.IO 实时通信总线 + 静态托管与安全中间件
 ├── fsmEngine.js                       # 统一有限状态机：确定性授时时钟、增量状态同步 (Delta Diff)、动作防重放
 ├── gameDispatcher.js                  # 游戏动作统一调度总线 (Action Registry 动作注册表)
 ├── package.json                       # 依赖清单 (express, socket.io, helmet, compression 等)
-├── Dockerfile & docker-compose.yml    # 容器化运行配置与 Coturn 语音中继穿透服务
+├── Dockerfile                         # 容器镜像构建配置
+├── docker-compose.yml                 # 应用容器编排配置
 │
-├── data/ & 词库数据文件
-│   ├── words.json                     # 你画我猜题库 (动物、生活用品、成语等)
-│   ├── words_undercover.json          # 谁是卧底词库 (平民词/卧底词对)
-│   └── data/dictionary.json           # 词汇炸弹/成语接龙合法汉字词典
+├── words.json                         # 你画我猜题库 (动物、生活用品、成语等)
+├── words_undercover.json              # 谁是卧底词库 (平民词/卧底词对)
+├── data/
+│   └── dictionary.json                # 词汇炸弹合法汉字词典
 │
-├── games/                             # 19 款小游戏服务端逻辑引擎 (每个文件独立运行一个 FSM 状态机)
+├── games/                             # 16 款小游戏服务端逻辑引擎与共享洗牌工具
 │   ├── drawGuess.js                   # 01. 你画我猜 (绘图抢答、积分结算)
 │   ├── undercover.js                  # 02. 谁是卧底 (词语分发、轮流发言、投票放逐)
 │   ├── avalon.js                      # 03. 阿瓦隆 (5-10人身份分配、组队表决、远征暗票、刺杀梅林)
@@ -37,15 +38,16 @@ PartyHub 采用 **极简原生单页架构 (Vanilla ES6+ SPA) + Node.js/Socket.I
 │   ├── stroopTrap.js                  # 13. 颜色与文字大陷阱 (斯特鲁普认知对抗)
 │   ├── shadowMatch.js                 # 14. 影子猜物 (聚光灯黑色剪影辨析)
 │   ├── simonMemory.js                 # 15. 西蒙节拍记忆 (四色声光步进序列)
-│   └── numberGuess.js                 # 16. 盲猜数量 (常识估算，绝不爆牌规则)
+│   ├── numberGuess.js                 # 16. 盲猜数量 (常识估算，绝不爆牌规则)
+│   └── shuffle.js                     # 共享洗牌工具
 │
 └── public/                            # 前端单页全部静态资产 (供 Stitch 替换与重构 UI)
     ├── index.html                     # 核心单页 HTML (包含所有屏幕容器、状态栏、舞台与模态弹窗)
     ├── game.js                        # 前端总控通信总线 (房间状态管理、聊天、音效、动效调度)
     ├── style.css                      # 全站 CSS 样式表 (当前待重构的设计样式资产)
-    ├── voice.js                       # WebRTC P2P 实时语音管理与音频波形可视化
     ├── qrcode.min.js                  # 客户端离线二维码生成库
-    └── games/                         # 19 款游戏前端解耦插件 (通过 window.PartyGames 注册)
+    ├── assets/                        # 图片与统计脚本
+    └── games/                         # 16 款游戏前端解耦插件 (通过 window.PartyGames 注册)
         ├── drawGuess.client.js        # 01. 贝塞尔平滑画板与调色板工具栏
         ├── undercover.client.js       # 02. 卧底防偷窥翻牌与发言聚光灯
         ├── avalon.client.js           # 03. 阿瓦隆前台界面与阶段渲染
@@ -56,7 +58,7 @@ PartyHub 采用 **极简原生单页架构 (Vanilla ES6+ SPA) + Node.js/Socket.I
         ├── perfectSlice.client.js     # 11. 披萨切割拖拽手势与双指针仪表盘
         ├── holdFive.client.js         # 12. 盲压触控按键与时间差圆盘
         ├── simonMemory.client.js      # 15. 四色声光触控圆盘
-        └── brainGames.client.js       # 13/14/16/17/18/19. 脑力综合前台 (颜色陷阱/影子猜物/轨道火车/折纸打孔/找零大师/盲猜数量)
+        └── brainGames.client.js       # 13/14/16. 脑力综合前台 (颜色陷阱/影子猜物/盲猜数量)
 ```
 
 ---
@@ -83,11 +85,11 @@ PartyHub 采用 **极简原生单页架构 (Vanilla ES6+ SPA) + Node.js/Socket.I
 #### (2) 主舞台等待大厅控制台 (`#lobby-card`)
 - **全局指标看板**：在线状态、房间人数（如 `4/12`）、我的房间号、房主特权卡。
 - **情境化引导横幅**：房主态显示“👑 请挑选游戏，并邀请好友入席开始对局”；客态显示“⏳ 房主正在挑选游戏并调整参数...”。
-- **席位卡片浮岛 (`#lobby-seats-grid`)**：网格化紧凑展示 2~12 名入席玩家（头像、昵称、房主皇冠、麦克风声浪波纹）。
-- **19 款游戏挑选网格 (`.game-tiles-grid`)**：
+- **席位卡片浮岛 (`#lobby-seats-grid`)**：网格化紧凑展示 2~12 名入席玩家（头像、昵称、房主皇冠）。
+- **16 款游戏挑选网格 (`.game-tiles-grid`)**：
   - 分类过滤：`全部`、`经典 (Party)`、`手速 (Action)`、`益智 (Puzzle)`。
   - “🎲 盲盒抽选”随机抽选按钮。
-  - 19 款小游戏双列卡片（含图标、标题、分类徽标、玩法定位、支持人数标签）。
+  - 16 款小游戏双列卡片（含图标、标题、分类徽标、玩法定位、支持人数标签）。
 - **玩法参数配置面板 (`#host-settings-container`)**：随当前选中游戏动态切换轮次、思考时间、特殊规则。
 - **房主开局条**：“🚀 开始游戏”大按键。
 
@@ -95,10 +97,9 @@ PartyHub 采用 **极简原生单页架构 (Vanilla ES6+ SPA) + Node.js/Socket.I
 - 抽屉式侧边面板，列出所有玩家。
 - 房主管理按钮：移交房主 (`👑`)、踢出房间 (`🚫`)。
 
-#### (4) 底部协同坞 (Chat, Reactions & Voice Dock)
+#### (4) 底部协同坞 (Chat & Reactions Dock)
 - **实时聊天面板**：可折叠展开，支持系统进出房/猜对消息与玩家打字发言，带未读计数气泡。
 - **快捷轻量表情弹幕**：`👏` `❤️` `😂` `🔥` `💩` `🎉` 六款表情，点击在全屏漂浮升空。
-- **WebRTC 实时语音状态**：麦克风开关、讲话时头像光圈与动态声浪波形。
 
 #### (5) 全局弹窗模态体系 (Modals)
 - **头像挑选弹窗 (`#avatar-modal`)**：12 款动物与角色网格，支持随机挑选。
@@ -133,9 +134,9 @@ PartyHub 采用 **极简原生单页架构 (Vanilla ES6+ SPA) + Node.js/Socket.I
 
 ---
 
-## 四、 19 款小游戏真实结构与温润奶油治愈系专属 UI 规格全集 (全部19款完整收录)
+## 四、 16 款小游戏真实结构与温润奶油治愈系专属 UI 规格全集 (全部 16 款完整收录)
 
-> **全部 19 款游戏逐一独立建档**，完整包含现存 DOM 容器 ID、现有交互组件与温润奶油治愈系重构方案。
+> **全部 16 款游戏逐一独立建档**，完整包含现存 DOM 容器 ID、现有交互组件与温润奶油治愈系重构方案。
 
 ---
 
@@ -157,11 +158,11 @@ PartyHub 采用 **极简原生单页架构 (Vanilla ES6+ SPA) + Node.js/Socket.I
 - **对应舞台容器**：`#stage-undercover` (客户端：`undercover.client.js`)
 - **真实功能与组件**：
   - `#uc-secret-card`：防偷窥翻转底牌卡片。点击在正面（“👁 点击查看/隐藏底牌”）与背面（身份标签与神秘词语 `#uc-word-text`）之间 3D 翻转。
-  - `#uc-speaker-spotlight`：当前发言者聚光灯面板，含发言人头像、麦克风声浪动态波形 `#uc-voice-waves`、“🎤 开麦”与“发言完毕 ✓”按钮。
+  - `#uc-speaker-spotlight`：当前发言者聚光灯面板，展示发言人头像、状态提示与“发言完毕 ✓”按钮；`#uc-speech-form` 用于提交文字发言。
   - `#uc-player-grid`：存活玩家网格，在投票放逐阶段各玩家卡片亮起“放逐”投票按钮；PK 决胜阶段并列展示辩解卡片。
 - **温润奶油治愈系重塑**：
   - 底牌设计成带有小熊锁扣的日记手帐本，触碰翻开带有柔和的纸张翻动与柔光。
-  - 发言者聚光灯不是刺眼的舞台灯，而是柔和温暖的暖黄色床头台灯光晕，声浪像小跳跳豆上下起伏。
+  - 发言者聚光灯采用柔和温暖的床头台灯光晕。
   - 玩家席位是毛茸茸的圆角小方垫，被淘汰玩家卡片盖上一枚可爱的“睡着了 💤”印章。
 
 ---
@@ -171,7 +172,7 @@ PartyHub 采用 **极简原生单页架构 (Vanilla ES6+ SPA) + Node.js/Socket.I
 - **真实功能与组件**：
   - `#avalon-hero-card`：玩家个人专属角色卡，展示角色徽章（梅林/派西维尔/莫德雷德等）、阵营归属（正义/邪恶）及 `#av-seen-container` 感知到的同伴信息。
   - `#avalon-quest-track`：五轮圣杯远征轨迹，5 个任务节点展示所需出征人数与任务成败状态（金杯/破损杯）。
-  - `#av-speech-panel`：线上发言聚光灯，显示当前发言人与麦序编号。
+  - `#av-speech-panel`：发言顺序面板，显示当前发言人与顺序编号。
   - 专属模态弹窗：`#avalon-vote-modal` (组队表决：赞成/反对)、`#avalon-quest-modal` (执行远征：成功/破坏暗票)、`#avalon-assassin-modal` (刺客刺杀梅林选择)。
 - **温润奶油治愈系重塑**：
   - 摆脱传统冷硬金属盔甲风，转化为“童话森林骑士团”风格。
@@ -350,7 +351,7 @@ PartyHub 采用 **极简原生单页架构 (Vanilla ES6+ SPA) + Node.js/Socket.I
 
 Stitch 在生成设计时需严格满足移动端直觉操作：
 1. **大拇指舒适操控区 (Thumb Zone)**：
-   - 聊天栏唤起、开麦、表情弹幕、19 款游戏的操作按键（抢答、出牌、剪线、公式软键盘）必须位于屏幕下半区（底边距 `80px ~ 280px` 内）。
+   - 聊天栏唤起、表情弹幕、16 款游戏的操作按键（抢答、出牌、剪线、公式软键盘）必须位于屏幕下半区（底边距 `80px ~ 280px` 内）。
 2. **软键盘防顶起保护**：
    - 你画我猜与聊天框聚焦输入时，主舞台核心内容（画布/题目）保持在视口可见区，不被移动端软键盘推飞。
 3. **触控安全靶点**：
@@ -363,7 +364,7 @@ Stitch 在生成设计时需严格满足移动端直觉操作：
 可以直接将以下 Prompt 复制并投喂给 Stitch 生成全套温润奶油治愈系界面原型：
 
 ```markdown
-Design a warm, cozy, and delightful responsive Web UI/UX for "PartyHub" — an online multiplayer party game platform featuring 19 mini-games.
+Design a warm, cozy, and delightful responsive Web UI/UX for "PartyHub" — an online multiplayer party game platform featuring 16 mini-games.
 
 ### Core Style: "Warm Creamy Healing" (温润奶油治愈系)
 - Aesthetic Inspiration: Cozy Nordic bakery, Animal Crossing, warm oat milk latte, fluffy marshmallow pillows.
@@ -382,8 +383,8 @@ Design a warm, cozy, and delightful responsive Web UI/UX for "PartyHub" — an o
 
 2. Screen 2 - Healing Lobby & Console:
    - Header with friendly status indicator and cozy room badge.
-   - "Player Cushion Island": Seat slots for 2-12 players with cute status sprouts and soft speaker waves.
-   - 19-Mini-Game Selection Grid: Filter tabs (All, Party, Action, Puzzle), a cute "Mystery Box 🎲" button, game cards looking like artisan dessert tiles.
+   - "Player Cushion Island": Seat slots for 2-12 players with cute status sprouts.
+   - 16-Mini-Game Selection Grid: Filter tabs (All, Party, Action, Puzzle), a cute "Mystery Box 🎲" button, game cards looking like artisan dessert tiles.
    - Dynamic host rule configurator and prominent "Start Party 🚀" button.
 
 3. Screen 3 - Universal Game Stage Frame (Mobile-first 393px + Desktop adaptive):
@@ -391,12 +392,12 @@ Design a warm, cozy, and delightful responsive Web UI/UX for "PartyHub" — an o
    - Active Play Canvas: Clean, spacious, tactile buttons within bottom thumb zone.
    - Floating cloud-shaped chat drawer and floating balloon reaction emojis (👏 ❤️ 😂 🔥 🎉).
 
-4. Screen 4 - Archetype Game Stages (Covering all 19 games):
+4. Screen 4 - Archetype Game Stages (Covering all 16 games):
    - Stage A (Draw & Guess): Sketchbook canvas with macaron watercolor paint palette.
    - Stage B (Undercover & Avalon): Peep-proof flipping role card, warm glowing spotlight on active speaker, fairy-tale holy grail quest track.
    - Stage C (UNO & Bomb Roulette): Rounded cozy cards with gentle fan-out; retro wind-up toy bomb with soft pastel snippable wires.
    - Stage D (Math 24 & Bulls and Cows): Butter biscuit poker cards with marshmallow math keypad; warm grid notebook deduction list.
-   - Stage E (Brain Games): 3D wooden toy cubes (Cube Count), fluffy cloud sheep (Flash Counter), stroop color trap cards, vintage lantern shadow match, music box Simon memory, toy train tracks, origami fold punch, waffle pizza slice, pudding hold button, bakery cashier receipt, and trivia scale ruler.
+   - Stage E (Brain Games): 3D wooden toy cubes (Cube Count), fluffy cloud sheep (Flash Counter), stroop color trap cards, vintage lantern shadow match, music box Simon memory, waffle pizza slice, pudding hold button, and trivia scale ruler.
 
 5. Screen 5 - Celebratory Cream Cake Podium:
    - 3-tier round cake podium with gold/silver/bronze badges, gentle pastel confetti, detailed scoreboard, and "Play Again" buttons.

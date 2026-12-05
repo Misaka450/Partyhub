@@ -1,6 +1,17 @@
 # 🎮 PartyHub (聚会游戏大厅)
 
-一款专为聚会、团建、派对打造的 **商业级多人实时在线网页小游戏聚合平台**。基于 Node.js + Express + Socket.IO 构建，采用温润治愈的 **Warm Hearth & Healing Light (温润暖木与治愈系)** 视觉体系，兼备深度调优的 **Warm Hearth Night (壁炉静夜)** 深色模式，全端（PC / 平板 / 手机移动端）完美自适应。支持多人实时联机、房主房间管理、WebRTC 实时语音连麦、统一有限状态机 (FSM) 与确定性网络同步架构。
+![CI](https://github.com/Misaka450/Partyhub/actions/workflows/ci.yml/badge.svg)
+
+一款专为聚会、团建、派对打造的 **商业级多人实时在线网页小游戏聚合平台**。基于 Node.js + Express + Socket.IO 构建，采用温润治愈的 **Warm Hearth & Healing Light (温润暖木与治愈系)** 视觉体系，兼备深度调优的 **Warm Hearth Night (壁炉静夜)** 深色模式，全端（PC / 平板 / 手机移动端）完美自适应。支持多人实时联机、房主房间管理、统一有限状态机 (FSM) 与确定性网络同步架构。
+
+---
+
+## 工程化与测试
+
+- **单元测试**：使用 Node.js 内置的 `node --test`，零测试框架依赖。干净检出并安装依赖后，95 个用例全部通过（95 通过、0 失败）。
+- **浏览器测试**：5 项 Chrome DevTools Protocol（CDP）看门狗覆盖真机 DOM 尺寸、视觉状态机和结算台完整性等，需要无头 Chromium（headless Chromium）。本地通过 `npm test` 执行，CI 跳过这些检查。
+- **规模**：应用的 JavaScript、HTML 和 CSS 合计约 3.26 万行（其中非空行约 2.91 万，已排除 `node_modules`）；游戏引擎目录 `games/` 有 17 个 JavaScript 文件，包含 16 款可玩游戏的引擎和共享洗牌工具。
+- **自动化**：推送到 `main` 或发生拉取请求（PR）事件时，GitHub Actions 运行 `server.js` 的语法检查和全部单元测试。
 
 ---
 
@@ -18,9 +29,6 @@
   - **日间治愈模式 (Light)**：以温暖原木暖白、杏仁灰与柔和米褐为基调，搭配低饱和多巴胺点缀色，全站 18~24px 温润大圆角与柔和漫反射环境光；
   - **壁炉静夜深色模式 (Warm Hearth Night)**：摒弃冰冷死黑，采用深灰褐底色、柔和琥珀光晕与夜间护眼对比度，营造壁炉围炉夜话般的沉浸感；
   - **全场景微交互与质感**：具备物理按压反馈（`:hover` 柔和浮起、`:active` 凹陷微触感与轻快音效），全套重塑的治愈风卡带、头像挑选抽屉、二维码弹窗与游戏内舞台。
-- **�🎙️ WebRTC 实时语音连麦**：
-  - 原生支持 P2P Mesh 语音连麦，具备硬件级回声消除 (AEC)、自动增益 (AGC) 与噪声抑制 (ANS)；
-  - 实时声浪动态可视化波形，集成 Coturn TURN 穿透 NAT 与 4G/5G 移动网络，兼容 RFC 5766 动态短效凭据。
 - **⚡ 极速加载与网络性能优化**：
   - **Gzip/Brotli 传输压缩**：集成 `compression` 中间件，静态资源体积压缩 **70%+**，首屏极速加载；
   - **强弱协商缓存策略**：启用 `ETag` 与 `maxAge`，结合静态资源预加载 (`<link rel="preload">`) 与版本缓存防穿透；
@@ -39,7 +47,7 @@
 - **👑 房主管理与房间完整生命周期**：
   - 支持一键切换游戏、转交房主、踢出离线/挂机玩家、重置大厅与全员对战战报结算。
 - **🐳 Docker 一键容器化交付**：
-  - 包含非 root 安全容器构建、内置 Coturn 语音穿透服务编排，开箱即用。
+  - 包含非 root 安全容器构建，开箱即用。
 
 ---
 
@@ -92,7 +100,6 @@ PartyHub/
 │   ├── index.html                # 单页应用入口（带静态资源预加载与版本缓存防穿透）
 │   ├── game.js                   # 前端核心大厅通信总线（房间状态、聊天、音效、重连）
 │   ├── style.css                 # 全站温润治愈风双主题样式表 (Warm Hearth & Night)
-│   ├── voice.js                  # WebRTC P2P 实时语音通话管理模块
 │   └── games/                    # 前端各游戏解耦客户端插件
 │       ├── avalon.client.js
 │       ├── brainGames.client.js
@@ -111,7 +118,7 @@ PartyHub/
 │   ├── ux_cdp_watchdog.js        # Chromium CDP 视觉规范与人机工程体验级看门狗
 │   └── lib/browser_launcher.js   # 跨平台浏览器自动化探查与隔离沙箱
 ├── Dockerfile                    # 生产容器打包镜像（非 root 安全用户）
-└── docker-compose.yml            # 包含 Coturn 语音中继的容器编排
+└── docker-compose.yml            # 生产容器编排配置
 ```
 
 ---
@@ -145,12 +152,10 @@ npm run test:watchdog
 ### 方式二：Docker / Docker Compose 部署（推荐用于生产环境）
 
 ```bash
-# 1. 打开 docker-compose.yml，将 TURN_URL 中的 YOUR_SERVER_IP 替换为云服务器公网 IP
-#    （如需启用 RFC 5766 动态短效凭据，可一并配置 TURN_SECRET 环境变量）
-# 2. 一键启动应用与 Coturn 语音穿透服务
+# 1. 一键构建并启动应用容器
 docker compose up -d
 
-# 3. 查看容器运行状态
+# 2. 查看容器运行状态
 docker compose ps
 ```
 
@@ -172,7 +177,6 @@ docker compose ps
   - 温润治愈系双主题 CSS 变量设计系统 (Warm Hearth & Healing Light / Warm Hearth Night)
   - HTML5 Canvas 绘图与几何交互引擎
   - Web Audio API 拟真触感音效系统
-  - WebRTC P2P Mesh 实时音频通话
 - **质量保障与测试体系 (QA & Testing)**:
   - `node:test` 内置测试框架（覆盖全部 16 款游戏生命周期与边界断言）
   - 拟人真机端到端全量对战套件 (`test_human_playtest.js`)
